@@ -1,0 +1,140 @@
+package com.example.audio
+
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+object WavAudioUtil {
+    const val SAMPLE_RATE = 24000
+    const val CHANNELS = 1
+    const val BITS_PER_SAMPLE = 16
+
+    fun writePcm16Wav(file: File, pcm: ShortArray, sampleRate: Int = SAMPLE_RATE) {
+        file.parentFile?.mkdirs()
+        val dataByteCount = pcm.size * 2
+        val totalDataLen = 36 + dataByteCount
+        val byteRate = sampleRate * CHANNELS * (BITS_PER_SAMPLE / 8)
+        val blockAlign = (CHANNELS * (BITS_PER_SAMPLE / 8)).toShort()
+
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray(Charsets.US_ASCII))
+        header.putInt(totalDataLen)
+        header.put("WAVE".toByteArray(Charsets.US_ASCII))
+        header.put("fmt ".toByteArray(Charsets.US_ASCII))
+        header.putInt(16) // PCM chunk size
+        header.putShort(1) // PCM format
+        header.putShort(CHANNELS.toShort())
+        header.putInt(sampleRate)
+        header.putInt(byteRate)
+        header.putShort(blockAlign)
+        header.putShort(BITS_PER_SAMPLE.toShort())
+        header.put("data".toByteArray(Charsets.US_ASCII))
+        header.putInt(dataByteCount)
+
+        val pcmBytes = ByteBuffer.allocate(dataByteCount).order(ByteOrder.LITTLE_ENDIAN)
+        for (sample in pcm) {
+            pcmBytes.putShort(sample)
+        }
+
+        FileOutputStream(file).use { fos ->
+            fos.write(header.array())
+            fos.write(pcmBytes.array())
+        }
+    }
+
+    fun readWavAsPcm16(file: File): Pair<Int, ShortArray> {
+        FileInputStream(file).use { fis ->
+            val bytes = fis.readBytes()
+            require(bytes.size >= 44) { "செல்லுபடியாகாத WAV கோப்பு" }
+            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val sampleRate = bb.getInt(24)
+            val dataOffset = findDataChunkOffset(bytes) ?: 44
+            val sampleCount = (bytes.size - dataOffset) / 2
+            val out = ShortArray(sampleCount)
+            bb.position(dataOffset)
+            for (i in 0 until sampleCount) {
+                out[i] = bb.short
+            }
+            return sampleRate to out
+        }
+    }
+
+    private fun findDataChunkOffset(bytes: ByteArray): Int? {
+        var pos = 12
+        while (pos + 8 <= bytes.size) {
+            val id = String(bytes, pos, 4, Charsets.US_ASCII)
+            val size = ByteBuffer.wrap(bytes, pos + 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            if (id == "data") return pos + 8
+            if (size < 0) return null
+            pos += 8 + size
+        }
+        return null
+    }
+
+    /**
+     * Energy-based VAD silence trimming (20ms frames) followed by peak loudness normalization.
+     */
+    fun trimSilenceAndNormalize(samples: ShortArray, sampleRate: Int = SAMPLE_RATE): ShortArray {
+        if (samples.isEmpty()) return samples
+
+        val frameSize = (sampleRate * 0.02).toInt().coerceAtLeast(160) // 20ms
+        val frameCount = samples.size / frameSize
+        if (frameCount <= 2) return normalizeLoudness(samples)
+
+        val rmsPerFrame = FloatArray(frameCount)
+        var maxRms = 0f
+        for (f in 0 until frameCount) {
+            val start = f * frameSize
+            var sumSq = 0.0
+            for (i in start until (start + frameSize)) {
+                val norm = samples[i] / 32768.0
+                sumSq += norm * norm
+            }
+            val rms = sqrt(sumSq / frameSize).toFloat()
+            rmsPerFrame[f] = rms
+            if (rms > maxRms) maxRms = rms
+        }
+
+        val threshold = maxOf(0.012f, maxRms * 0.07f)
+        var firstSpeechFrame = 0
+        while (firstSpeechFrame < frameCount && rmsPerFrame[firstSpeechFrame] < threshold) {
+            firstSpeechFrame++
+        }
+        var lastSpeechFrame = frameCount - 1
+        while (lastSpeechFrame > firstSpeechFrame && rmsPerFrame[lastSpeechFrame] < threshold) {
+            lastSpeechFrame--
+        }
+
+        val trimmed = if (firstSpeechFrame >= lastSpeechFrame) {
+            samples
+        } else {
+            // Keep 2 frames (40ms) leading/trailing breath margin
+            val startSample = ((firstSpeechFrame - 2).coerceAtLeast(0)) * frameSize
+            val endSample = (((lastSpeechFrame + 3).coerceAtMost(frameCount)) * frameSize).coerceAtMost(samples.size)
+            samples.copyOfRange(startSample, endSample)
+        }
+
+        return normalizeLoudness(trimmed)
+    }
+
+    fun normalizeLoudness(samples: ShortArray, targetPeak: Float = 0.85f): ShortArray {
+        if (samples.isEmpty()) return samples
+        var peak = 0
+        for (s in samples) {
+            val a = abs(s.toInt())
+            if (a > peak) peak = a
+        }
+        if (peak == 0) return samples
+        val currentPeakNorm = peak / 32768f
+        if (currentPeakNorm < 0.005f) return samples
+        val gain = targetPeak / currentPeakNorm
+        return ShortArray(samples.size) { i ->
+            (samples[i] * gain).roundToInt().coerceIn(-32767, 32767).toShort()
+        }
+    }
+}

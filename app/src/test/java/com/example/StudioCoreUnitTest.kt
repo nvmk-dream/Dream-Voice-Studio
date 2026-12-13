@@ -1,0 +1,56 @@
+package com.example
+
+import com.example.audio.WavAudioUtil
+import com.example.tts.TamilTextSplitter
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.sin
+
+class StudioCoreUnitTest {
+
+    @Test
+    fun splitIntoSentences_splitsTamilPunctuationAndLongClauses() {
+        val text = "வணக்கம்! இன்று வானிலை நன்றாக உள்ளது. தமிழ் பேச்சு உருவாக்கி நன்றாக செயல்படுகிறதா?"
+        val sentences = TamilTextSplitter.splitIntoSentences(text)
+        assertEquals(3, sentences.size)
+        assertEquals("வணக்கம்!", sentences[0])
+        assertEquals("இன்று வானிலை நன்றாக உள்ளது.", sentences[1])
+        assertEquals("தமிழ் பேச்சு உருவாக்கி நன்றாக செயல்படுகிறதா?", sentences[2])
+    }
+
+    @Test
+    fun wavRoundTripAndVadTrimAndNormalize_worksCorrectly() {
+        val sampleRate = WavAudioUtil.SAMPLE_RATE
+        val silenceSamples = 12000 // 0.5s silence
+        val speechSamples = 24000 // 1.0s tone at ~0.2 peak
+        val total = ShortArray(silenceSamples * 2 + speechSamples)
+        for (i in 0 until speechSamples) {
+            val angle = 2.0 * Math.PI * 220.0 * i / sampleRate
+            total[silenceSamples + i] = (sin(angle) * 6500.0).toInt().toShort()
+        }
+
+        val processed = WavAudioUtil.trimSilenceAndNormalize(total, sampleRate)
+        assertTrue("Expected silence trimmed", processed.size < total.size)
+        assertTrue("Expected speech preserved", processed.size >= speechSamples - 1000)
+
+        var peak = 0
+        for (s in processed) {
+            peak = maxOf(peak, abs(s.toInt()))
+        }
+        assertTrue("Expected normalized peak near 0.85 * 32768 (~27852), got $peak", peak in 26000..29000)
+
+        val tmp = File.createTempFile("studio_test_", ".wav")
+        try {
+            WavAudioUtil.writePcm16Wav(tmp, processed, sampleRate)
+            val (readRate, readSamples) = WavAudioUtil.readWavAsPcm16(tmp)
+            assertEquals(sampleRate, readRate)
+            assertEquals(processed.size, readSamples.size)
+            assertEquals(processed[100], readSamples[100])
+        } finally {
+            tmp.delete()
+        }
+    }
+}

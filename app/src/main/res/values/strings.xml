@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">குரல் ஸ்டுடியோ</string>
+    <string name="app_subtitle">ஆஃப்லைன் தமிழ் உரை-பேச்சு இயந்திரம்</string>
+
+    <!-- Navigation -->
+    <string name="nav_generate">உருவாக்கு</string>
+    <string name="nav_voices">குரல்கள்</string>
+    <string name="nav_settings">அமைப்புகள்</string>
+
+    <!-- Setup Screen -->
+    <string name="setup_title">முதல் அமைப்பு</string>
+    <string name="setup_subtitle">ஆஃப்லைன் தமிழ் பேச்சு உருவாக்கத்திற்கு குறைந்தபட்சம் ஒரு குரல் தொகுப்பையாவது பதிவிறக்கவும்.</string>
+    <string name="setup_continue">ஸ்டுடியோவிற்குச் செல்லவும்</string>
+    <string name="setup_offline_badge">100% ஆஃப்லைன் இயக்கம்</string>
+
+    <!-- Model Pack Manager -->
+    <string name="pack_manager_title">குரல் மாதிரி தொகுப்புகள்</string>
+    <string name="pack_download">பதிவிறக்கு</string>
+    <string name="pack_resume">தொடரவும்</string>
+    <string name="pack_pause">இடைநிறுத்து</string>
+    <string name="pack_redownload">மீண்டும் பதிவிறக்கு</string>
+    <string name="pack_delete">நீக்கு</string>
+    <string name="pack_installed">நிறுவப்பட்டது</string>
+    <string name="pack_not_installed">நிறுவப்படவில்லை</string>
+    <string name="pack_verifying">SHA-256 சரிபார்க்கப்படுகிறது…</string>
+    <string name="pack_extracting">கோப்புகள் பிரித்தெடுக்கப்படுகின்றன…</string>
+    <string name="pack_sha_verified">SHA-256 சரிபார்க்கப்பட்டது</string>
+    <string name="pack_import_zip">ZIP தொகுப்பு இறக்குமதி</string>
+    <string name="pack_custom_url_title">தனிப்பயன் ZIP URL சேர்க்கவும்</string>
+    <string name="pack_custom_url_hint">https://.../tamil-pack.zip</string>
+    <string name="pack_custom_sha_hint">விருப்ப SHA-256 (64 ஹெக்ஸ் எழுத்துகள்)</string>
+    <string name="pack_add_download">சேர்த்து பதிவிறக்கு</string>
+
+    <!-- Generate Screen -->
+    <string name="generate_title">தமிழ் பேச்சு உருவாக்கம்</string>
+    <string name="generate_text_label">தமிழ் உரையை உள்ளிடவும்</string>
+    <string name="generate_text_hint">இங்கே தமிழ் வாக்கியங்களைத் தட்டச்சு செய்யவும் அல்லது ஒட்டவும்…</string>
+    <string name="generate_voice_label">குரல் தொகுப்பு</string>
+    <string name="generate_speed_label">பேச்சு வேகம்</string>
+    <string name="generate_btn">பேச்சு உருவாக்கு</string>
+    <string name="generate_cancel">ரத்து செய்</string>
+    <string name="generate_play">இயக்கு</string>
+    <string name="generate_pause">இடைநிறுத்து</string>
+    <string name="generate_stop">நிறுத்து</string>
+    <string name="generate_save_wav">WAV சேமி</string>
+    <string name="generate_share">பகிர்</string>
+    <string name="generate_clear">அழி</string>
+    <string name="disclosure_banner">அறிவிப்பு: இது செயற்கை (AI) மூலம் உருவாக்கப்பட்ட குரல் என்பதை கேட்பவர்களுக்குத் தெளிவாகத் தெரிவிக்கவும்.</string>
+
+    <!-- Voice Profiles Screen -->
+    <string name="voices_title">குரல் சுயவிவரங்கள்</string>
+    <string name="voices_record_new">புதிய குரல் பதிவு</string>
+    <string name="voices_import_zip">ZIP இறக்குமதி</string>
+    <string name="voices_export_zip">ZIP ஏற்றுமதி</string>
+    <string name="voices_rename">பெயர் மாற்று</string>
+    <string name="voices_delete">நீக்கு</string>
+    <string name="voices_empty_title">சேமித்த குரல் மாதிரிகள் இல்லை</string>
+    <string name="voices_empty_desc">3–10 வினாடிகள் தெளிவான தமிழ் குரல் மாதிரியைப் பதிவு செய்து உங்கள் சாதனத்தில் சேமிக்கவும்.</string>
+    <string name="sample_screen_title">குரல் மாதிரி பதிவு</string>
+    <string name="sample_name_label">சுயவிவரப் பெயர்</string>
+    <string name="sample_name_hint">எ.கா: என் தமிழ் குரல்</string>
+    <string name="sample_transcript_label">பேசப்படும் தமிழ் உரை (கட்டாயம்)</string>
+    <string name="sample_transcript_hint">பதிவின் போது நீங்கள் பேசும் சரியான தமிழ் வாக்கியத்தை எழுதவும்</string>
+    <string name="sample_start_record">பதிவைத் தொடங்கு</string>
+    <string name="sample_stop_record">பதிவை நிறுத்து</string>
+    <string name="sample_save">செயலாக்கி சேமி</string>
+    <string name="sample_min_duration">குறைந்தது 3 வினாடிகள் பதிவு செய்யவும்</string>
+    <string name="sample_permission_needed">குரல் பதிவு செய்ய மைக்ரோஃபோன் அனுமதி தேவை.</string>
+    <string name="sample_grant_permission">அனுமதி வழங்கு</string>
+
+    <!-- Playback Notification -->
+    <string name="notif_channel_name">தமிழ் பேச்சு இயக்கம்</string>
+    <string name="notif_channel_desc">பின்னணி தமிழ் உரை-பேச்சு இயக்கக் கட்டுப்பாடுகள்</string>
+    <string name="notif_playing">தமிழ் பேச்சு இயக்கப்படுகிறது</string>
+    <string name="notif_paused">இடைநிறுத்தப்பட்டது</string>
+    <string name="notif_synthesizing">பேச்சு உருவாக்கப்படுகிறது…</string>
+
+    <!-- Settings & Credits -->
+    <string name="settings_title">அமைப்புகள் &amp; விவரங்கள்</string>
+    <string name="settings_about">செயலி பற்றி</string>
+    <string name="settings_licenses">உரிமங்கள் &amp; நன்றிகள்</string>
+    <string name="settings_memory_title">நினைவக நிலை (1.2 GB வரம்பு)</string>
+    <string name="settings_release_engine">இயந்திர நினைவகத்தை விடுவி</string>
+    <string name="settings_system_tts">Android சிஸ்டம் TTS அமைப்புகள்</string>
+</resources>
