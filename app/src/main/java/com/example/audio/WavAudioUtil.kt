@@ -137,4 +137,53 @@ object WavAudioUtil {
             (samples[i] * gain).roundToInt().coerceIn(-32767, 32767).toShort()
         }
     }
+
+    /**
+     * Downmixes interleaved multi-channel PCM float samples (range -1f..1f) to mono
+     * and linearly resamples to 24 kHz 16-bit PCM, capping at [maxOutSamples].
+     */
+    fun downmixAndResampleTo24kMono(
+        interleaved: FloatArray,
+        srcRate: Int,
+        channels: Int,
+        maxOutSamples: Int = SAMPLE_RATE * 20
+    ): ShortArray {
+        if (interleaved.isEmpty() || srcRate <= 0 || channels <= 0) return ShortArray(0)
+        val frameCount = interleaved.size / channels
+        if (frameCount <= 0) return ShortArray(0)
+
+        val mono = FloatArray(frameCount)
+        if (channels == 1) {
+            System.arraycopy(interleaved, 0, mono, 0, frameCount)
+        } else {
+            for (f in 0 until frameCount) {
+                var sum = 0f
+                val base = f * channels
+                for (c in 0 until channels) {
+                    sum += interleaved[base + c]
+                }
+                mono[f] = sum / channels
+            }
+        }
+
+        if (srcRate == SAMPLE_RATE) {
+            val outLen = minOf(mono.size, maxOutSamples)
+            return ShortArray(outLen) { i ->
+                (mono[i].coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+            }
+        }
+
+        val ratio = srcRate.toDouble() / SAMPLE_RATE.toDouble()
+        val rawOutLen = (mono.size / ratio).toInt().coerceAtLeast(1)
+        val outLen = minOf(rawOutLen, maxOutSamples)
+        return ShortArray(outLen) { i ->
+            val srcPos = i * ratio
+            val idx0 = srcPos.toInt().coerceIn(0, mono.lastIndex)
+            val idx1 = (idx0 + 1).coerceIn(0, mono.lastIndex)
+            val frac = (srcPos - idx0).toFloat()
+            val sample = mono[idx0] + (mono[idx1] - mono[idx0]) * frac
+            (sample.coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+        }
+    }
 }
+

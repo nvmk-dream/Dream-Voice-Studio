@@ -80,6 +80,7 @@ fun DreamVoiceApp(viewModel: StudioViewModel = viewModel()) {
     val memorySnapshot by viewModel.memorySnapshot.collectAsStateWithLifecycle()
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
     val previewingProfileId by viewModel.previewingProfileId.collectAsStateWithLifecycle()
+    val audioImportState by viewModel.audioImportState.collectAsStateWithLifecycle()
 
     LaunchedEffect(uiMessage) {
         val msg = uiMessage
@@ -252,6 +253,7 @@ fun DreamVoiceApp(viewModel: StudioViewModel = viewModel()) {
                     VoicesScreen(
                         profiles = voiceProfiles,
                         previewingProfileId = previewingProfileId,
+                        audioImportState = audioImportState,
                         onRecordNewClick = {
                             navController.navigate(StudioRoute.RecordSample)
                         },
@@ -259,7 +261,10 @@ fun DreamVoiceApp(viewModel: StudioViewModel = viewModel()) {
                         onRenameProfile = viewModel::renameProfile,
                         onDeleteProfile = viewModel::deleteProfile,
                         onExportZip = viewModel::exportProfileZip,
-                        onImportZip = viewModel::importProfileZip
+                        onImportZip = viewModel::importProfileZip,
+                        onImportAudioFile = viewModel::importAudioForProfileDialog,
+                        onConfirmSaveImportedAudio = viewModel::confirmSaveImportedAudio,
+                        onDismissAudioImport = viewModel::dismissAudioImportDialog
                     )
                 }
 
@@ -269,6 +274,7 @@ fun DreamVoiceApp(viewModel: StudioViewModel = viewModel()) {
                         onStartRecording = viewModel::startSampleRecording,
                         onStopRecording = viewModel::stopSampleRecording,
                         onResetRecording = viewModel::resetSampleRecording,
+                        onImportAudioFile = viewModel::importAudioIntoRecorder,
                         onSaveProfile = viewModel::saveVoiceProfile,
                         onNavigateBack = { navController.popBackStack() }
                     )

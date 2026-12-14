@@ -10,6 +10,8 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.DreamVoiceApplication
+import com.example.audio.AudioFileDecoder
+import com.example.audio.DecodedAudioSample
 import com.example.audio.RecordingState
 import com.example.audio.VoiceSampleRecorder
 import com.example.audio.WavAudioUtil
@@ -37,6 +39,12 @@ import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+
+sealed interface AudioImportUiState {
+    data object Idle : AudioImportUiState
+    data object Decoding : AudioImportUiState
+    data class ReadyForDetails(val sample: DecodedAudioSample) : AudioImportUiState
+}
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -85,6 +93,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _previewingProfileId = MutableStateFlow<Long?>(null)
     val previewingProfileId: StateFlow<Long?> = _previewingProfileId.asStateFlow()
+
+    private val _audioImportState = MutableStateFlow<AudioImportUiState>(AudioImportUiState.Idle)
+    val audioImportState: StateFlow<AudioImportUiState> = _audioImportState.asStateFlow()
 
     private var previewJob: Job? = null
 
@@ -307,6 +318,63 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _uiMessage.value = "'${it.name}' சுயவிவரம் இறக்குமதி செய்யப்பட்டது."
             }.onFailure {
                 _uiMessage.value = it.message ?: "ZIP இறக்குமதி தோல்வி."
+            }
+        }
+    }
+
+    fun importAudioForProfileDialog(sourceUri: Uri) {
+        viewModelScope.launch {
+            _audioImportState.value = AudioImportUiState.Decoding
+            val result = AudioFileDecoder.decodeAudioUriTo24kMono(app, sourceUri)
+            result.onSuccess { sample ->
+                _audioImportState.value = AudioImportUiState.ReadyForDetails(sample)
+            }.onFailure { err ->
+                _audioImportState.value = AudioImportUiState.Idle
+                _uiMessage.value = err.message ?: "ஆடியோ கோப்பைப் படிக்க முடியவில்லை."
+            }
+        }
+    }
+
+    fun confirmSaveImportedAudio(name: String, transcript: String) {
+        val ready = _audioImportState.value as? AudioImportUiState.ReadyForDetails ?: return
+        val cleanName = name.trim()
+        val cleanTranscript = transcript.trim()
+        if (cleanName.isEmpty() || cleanTranscript.isEmpty()) {
+            _uiMessage.value = "சுயவிவரப் பெயர் மற்றும் தமிழ் உரை இரண்டும் கட்டாயம்."
+            return
+        }
+        viewModelScope.launch {
+            val res = voiceRepo.saveRecordedProfile(
+                name = cleanName,
+                transcript = cleanTranscript,
+                pcm24k = ready.sample.processedPcm,
+                lang = "ta"
+            )
+            res.onSuccess { saved ->
+                _audioImportState.value = AudioImportUiState.Idle
+                _uiMessage.value = "'${saved.name}' குரல் சுயவிவரம் சேமிக்கப்பட்டது."
+            }.onFailure { err ->
+                _uiMessage.value = err.message ?: "குரல் சுயவிவரத்தைச் சேமிக்க முடியவில்லை."
+            }
+        }
+    }
+
+    fun dismissAudioImportDialog() {
+        _audioImportState.value = AudioImportUiState.Idle
+    }
+
+    fun importAudioIntoRecorder(sourceUri: Uri, onSuggestedName: (String) -> Unit) {
+        stopProfilePreview()
+        viewModelScope.launch {
+            sampleRecorder.setProcessing()
+            val result = AudioFileDecoder.decodeAudioUriTo24kMono(app, sourceUri)
+            result.onSuccess { sample ->
+                sampleRecorder.setImportedAudio(sample.processedPcm, sample.durationMs)
+                onSuggestedName(sample.suggestedName)
+                _uiMessage.value = "ஆடியோ கோப்பு 24 kHz WAV-ஆக தயாராக உள்ளது."
+            }.onFailure { err ->
+                val msg = err.message ?: "ஆடியோ கோப்பைப் படிக்க முடியவில்லை."
+                sampleRecorder.setError(msg)
             }
         }
     }

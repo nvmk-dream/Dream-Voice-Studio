@@ -156,6 +156,24 @@ class VoiceSampleRecorder {
         _state.value = RecordingState.Ready(processedPcm = processed, durationMs = processedDurationMs)
     }
 
+    fun setProcessing() {
+        recordJob?.cancel()
+        recordJob = null
+        capturedSamples.clear()
+        _state.value = RecordingState.Processing
+    }
+
+    fun setImportedAudio(processedPcm: ShortArray, durationMs: Long) {
+        recordJob?.cancel()
+        recordJob = null
+        capturedSamples.clear()
+        _state.value = RecordingState.Ready(processedPcm = processedPcm, durationMs = durationMs)
+    }
+
+    fun setError(messageTa: String) {
+        _state.value = RecordingState.Error(messageTa)
+    }
+
     fun reset() {
         recordJob?.cancel()
         recordJob = null

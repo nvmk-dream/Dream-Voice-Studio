@@ -64,4 +64,29 @@ class StudioCoreUnitTest {
         assertEquals("main", match.groupValues[3])
         assertEquals("tam/model.onnx", match.groupValues[4])
     }
+
+    @Test
+    fun downmixAndResampleTo24kMono_downmixesResamplesAndCapsAtMaxSamples() {
+        val srcRate = 48000
+        val channels = 2
+        val seconds = 22 // longer than 20s cap
+        val frameCount = srcRate * seconds
+        val interleaved = FloatArray(frameCount * channels)
+        for (f in 0 until frameCount) {
+            interleaved[f * 2] = 0.6f
+            interleaved[f * 2 + 1] = 0.2f
+        }
+
+        val maxOut = WavAudioUtil.SAMPLE_RATE * 20
+        val out = WavAudioUtil.downmixAndResampleTo24kMono(
+            interleaved = interleaved,
+            srcRate = srcRate,
+            channels = channels,
+            maxOutSamples = maxOut
+        )
+
+        assertEquals(maxOut, out.size)
+        // Average of 0.6 and 0.2 = 0.4 -> ~13107
+        assertTrue("Expected downmixed mono amplitude near 13107, got ${out[1000]}", out[1000] in 12500..13600)
+    }
 }

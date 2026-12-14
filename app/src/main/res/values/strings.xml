@@ -52,11 +52,12 @@
     <string name="voices_title">குரல் சுயவிவரங்கள்</string>
     <string name="voices_record_new">புதிய குரல் பதிவு</string>
     <string name="voices_import_zip">ZIP இறக்குமதி</string>
+    <string name="voices_import_audio">ஆடியோ (MP3/WAV)</string>
     <string name="voices_export_zip">ZIP ஏற்றுமதி</string>
     <string name="voices_rename">பெயர் மாற்று</string>
     <string name="voices_delete">நீக்கு</string>
     <string name="voices_empty_title">சேமித்த குரல் மாதிரிகள் இல்லை</string>
-    <string name="voices_empty_desc">3–10 வினாடிகள் தெளிவான தமிழ் குரல் மாதிரியைப் பதிவு செய்து உங்கள் சாதனத்தில் சேமிக்கவும்.</string>
+    <string name="voices_empty_desc">3–10 வினாடிகள் தெளிவான தமிழ் குரல் மாதிரியைப் பதிவு செய்து அல்லது MP3/WAV கோப்பைப் பதிவேற்றிச் சேமிக்கவும்.</string>
     <string name="sample_screen_title">குரல் மாதிரி பதிவு</string>
     <string name="sample_name_label">சுயவிவரப் பெயர்</string>
     <string name="sample_name_hint">எ.கா: என் தமிழ் குரல்</string>
@@ -64,10 +65,13 @@
     <string name="sample_transcript_hint">பதிவின் போது நீங்கள் பேசும் சரியான தமிழ் வாக்கியத்தை எழுதவும்</string>
     <string name="sample_start_record">பதிவைத் தொடங்கு</string>
     <string name="sample_stop_record">பதிவை நிறுத்து</string>
+    <string name="sample_import_audio">ஆடியோ கோப்பு தேர்ந்தெடு (MP3/WAV)</string>
     <string name="sample_save">செயலாக்கி சேமி</string>
     <string name="sample_min_duration">குறைந்தது 3 வினாடிகள் பதிவு செய்யவும்</string>
     <string name="sample_permission_needed">குரல் பதிவு செய்ய மைக்ரோஃபோன் அனுமதி தேவை.</string>
     <string name="sample_grant_permission">அனுமதி வழங்கு</string>
+    <string name="import_audio_dialog_title">ஆடியோ குரல் மாதிரியைச் சேமி</string>
+    <string name="import_audio_decoding">ஆடியோ கோப்பு 24 kHz WAV-ஆக மாற்றப்படுகிறது…</string>
 
     <!-- Playback Notification -->
     <string name="notif_channel_name">தமிழ் பேச்சு இயக்கம்</string>

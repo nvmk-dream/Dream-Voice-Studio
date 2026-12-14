@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
@@ -30,6 +31,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.db.VoiceProfile
+import com.example.ui.AudioImportUiState
 import com.example.ui.theme.StudioNumericFontFamily
 import java.io.File
 import java.text.SimpleDateFormat
@@ -61,12 +64,16 @@ import java.util.Locale
 fun VoicesScreen(
     profiles: List<VoiceProfile>,
     previewingProfileId: Long?,
+    audioImportState: AudioImportUiState,
     onRecordNewClick: () -> Unit,
     onTogglePreview: (VoiceProfile) -> Unit,
     onRenameProfile: (Long, String) -> Unit,
     onDeleteProfile: (VoiceProfile) -> Unit,
     onExportZip: (VoiceProfile, Uri) -> Unit,
-    onImportZip: (Uri) -> Unit
+    onImportZip: (Uri) -> Unit,
+    onImportAudioFile: (Uri) -> Unit,
+    onConfirmSaveImportedAudio: (String, String) -> Unit,
+    onDismissAudioImport: () -> Unit
 ) {
     var profilePendingRename by remember { mutableStateOf<VoiceProfile?>(null) }
     var profilePendingDelete by remember { mutableStateOf<VoiceProfile?>(null) }
@@ -76,6 +83,12 @@ fun VoicesScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) onImportZip(uri)
+    }
+
+    val importAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportAudioFile(uri)
     }
 
     val exportZipLauncher = rememberLauncherForActivityResult(
@@ -94,30 +107,51 @@ fun VoicesScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
                     onClick = onRecordNewClick,
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .height(50.dp)
                         .testTag("record_new_voice_btn")
                 ) {
                     Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.voices_record_new))
                 }
-                OutlinedButton(
-                    onClick = { importZipLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
-                    modifier = Modifier
-                        .height(50.dp)
-                        .testTag("import_voice_zip_btn")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.voices_import_zip))
+                    OutlinedButton(
+                        onClick = {
+                            importAudioLauncher.launch(
+                                arrayOf("audio/*", "application/ogg", "application/octet-stream")
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("import_voice_audio_btn")
+                    ) {
+                        Icon(Icons.Filled.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.voices_import_audio))
+                    }
+                    OutlinedButton(
+                        onClick = { importZipLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("import_voice_zip_btn")
+                    ) {
+                        Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.voices_import_zip))
+                    }
                 }
             }
         }
@@ -326,5 +360,99 @@ fun VoicesScreen(
                 }
             }
         )
+    }
+
+    when (audioImportState) {
+        AudioImportUiState.Idle -> Unit
+        AudioImportUiState.Decoding -> {
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text(stringResource(R.string.import_audio_dialog_title)) },
+                text = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                        Text(
+                            text = stringResource(R.string.import_audio_decoding),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                },
+                confirmButton = {}
+            )
+        }
+        is AudioImportUiState.ReadyForDetails -> {
+            val sample = audioImportState.sample
+            var profileName by remember(sample) { mutableStateOf(sample.suggestedName) }
+            var transcript by remember(sample) { mutableStateOf("") }
+            val durationSecText = remember(sample.durationMs) {
+                String.format(Locale.US, "%.1f வி · 24 kHz Mono WAV", sample.durationMs / 1000.0)
+            }
+
+            AlertDialog(
+                onDismissRequest = onDismissAudioImport,
+                title = { Text(stringResource(R.string.import_audio_dialog_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Text(
+                                text = durationSecText,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = StudioNumericFontFamily,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                        OutlinedTextField(
+                            value = profileName,
+                            onValueChange = { profileName = it },
+                            label = { Text(stringResource(R.string.sample_name_label)) },
+                            placeholder = { Text(stringResource(R.string.sample_name_hint)) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("import_audio_name_input")
+                        )
+                        OutlinedTextField(
+                            value = transcript,
+                            onValueChange = { transcript = it },
+                            label = { Text(stringResource(R.string.sample_transcript_label)) },
+                            placeholder = { Text(stringResource(R.string.sample_transcript_hint)) },
+                            minLines = 2,
+                            isError = transcript.isBlank(),
+                            supportingText = {
+                                Text("ஆடியோவில் உள்ள சரியான தமிழ் வாக்கியத்தை உள்ளிடவும்.")
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("import_audio_transcript_input")
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { onConfirmSaveImportedAudio(profileName, transcript) },
+                        enabled = profileName.isNotBlank() && transcript.isNotBlank(),
+                        modifier = Modifier.testTag("import_audio_save_btn")
+                    ) {
+                        Text(stringResource(R.string.sample_save))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = onDismissAudioImport,
+                        modifier = Modifier.testTag("import_audio_cancel_btn")
+                    ) {
+                        Text("ரத்து")
+                    }
+                }
+            )
+        }
     }
 }

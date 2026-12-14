@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Mic
@@ -70,6 +72,7 @@ fun RecordSampleScreen(
     onStartRecording: () -> Unit,
     onStopRecording: () -> Unit,
     onResetRecording: () -> Unit,
+    onImportAudioFile: (Uri, (String) -> Unit) -> Unit,
     onSaveProfile: (name: String, transcript: String, onSaved: () -> Unit) -> Unit,
     onNavigateBack: () -> Unit
 ) {
@@ -92,6 +95,18 @@ fun RecordSampleScreen(
 
     var profileName by rememberSaveable { mutableStateOf("") }
     var transcript by rememberSaveable { mutableStateOf("") }
+
+    val importSampleAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportAudioFile(uri) { suggested ->
+                if (profileName.isBlank()) {
+                    profileName = suggested
+                }
+            }
+        }
+    }
 
     BackHandler {
         onResetRecording()
@@ -172,7 +187,7 @@ fun RecordSampleScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "24 kHz Mono · 3–10 வினாடிகள்",
+                                text = "24 kHz Mono · பதிவு 3–10 வி / கோப்பு ≤20 வி",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontFamily = StudioNumericFontFamily,
                                 color = MaterialTheme.colorScheme.secondary
@@ -182,12 +197,17 @@ fun RecordSampleScreen(
                                 is RecordingState.Ready -> recordingState.durationMs / 1000.0
                                 else -> 0.0
                             }
+                            val maxSecLabel = if (recordingState is RecordingState.Ready && recordingState.durationMs > 10_000L) {
+                                20.0
+                            } else {
+                                10.0
+                            }
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(50)
                             ) {
                                 Text(
-                                    text = String.format(Locale.US, "%.1f / 10.0 வி", timerSec),
+                                    text = String.format(Locale.US, "%.1f / %.1f வி", timerSec, maxSecLabel),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontFamily = StudioNumericFontFamily,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -228,6 +248,26 @@ fun RecordSampleScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Text(stringResource(R.string.sample_start_record))
                                 }
+                                OutlinedButton(
+                                    onClick = {
+                                        importSampleAudioLauncher.launch(
+                                            arrayOf("audio/*", "application/ogg", "application/octet-stream")
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("import_sample_audio_btn")
+                                ) {
+                                    Icon(Icons.Filled.AudioFile, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.sample_import_audio))
+                                }
+                                Text(
+                                    text = "MP3, WAV, M4A, OGG, FLAC · அதிகபட்சம் 20 வினாடிகள்",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
 
                             is RecordingState.Recording -> {
@@ -319,11 +359,27 @@ fun RecordSampleScreen(
                                     onClick = onStartRecording,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .height(48.dp)
                                         .testTag("retry_record_btn")
                                 ) {
                                     Icon(Icons.Filled.Mic, contentDescription = null)
                                     Spacer(Modifier.width(8.dp))
                                     Text("மீண்டும் பதிவு செய்")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        importSampleAudioLauncher.launch(
+                                            arrayOf("audio/*", "application/ogg", "application/octet-stream")
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("retry_import_sample_audio_btn")
+                                ) {
+                                    Icon(Icons.Filled.AudioFile, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.sample_import_audio))
                                 }
                             }
                         }
