@@ -9,7 +9,11 @@ sealed interface ModelPackSource {
         val modelUrl: String,
         val tokensUrl: String,
         val configUrl: String,
-        val expectedModelSha256: String? = null
+        val expectedModelSha256: String? = null,
+        val fallbackModelUrl: String? = null,
+        val fallbackTokensUrl: String? = null,
+        val fallbackConfigUrl: String? = null,
+        val hfRepoIdForAutoDiscovery: String? = null
     ) : ModelPackSource
 
     @Serializable
@@ -72,14 +76,18 @@ object BuiltInModelPacks {
     val packs: List<ModelPackDefinition> = listOf(
         ModelPackDefinition(
             id = "tamil-voice-1",
-            titleTa = "தமிழ் குரல் 1 · iTantra MMS",
+            titleTa = "தமிழ் குரல் 1 · MMS-Tam (Sherpa)",
             subtitleTa = "முதன்மை ஆஃப்லைன் தமிழ் VITS குரல் (HuggingFace)",
             licenseName = "CC-BY-NC 4.0 (Meta MMS-TTS)",
-            estimatedSizeMb = 142,
+            estimatedSizeMb = 115,
             source = ModelPackSource.MultiFile(
-                modelUrl = "https://huggingface.co/sriram09764/itantra-tts-onnx/resolve/main/tam/model.onnx",
-                tokensUrl = "https://huggingface.co/sriram09764/itantra-tts-onnx/resolve/main/tam/tokens.txt",
-                configUrl = "https://huggingface.co/sriram09764/itantra-tts-onnx/resolve/main/tam/config.json"
+                modelUrl = "https://huggingface.co/Symmetris-labs/tts-mms/resolve/main/tam/model.onnx",
+                tokensUrl = "https://huggingface.co/Symmetris-labs/tts-mms/resolve/main/tam/tokens.txt",
+                configUrl = "https://huggingface.co/Symmetris-labs/tts-mms/resolve/main/tam/config.json",
+                fallbackModelUrl = "https://huggingface.co/willwade/mms-tts-multilingual-models-onnx/resolve/main/tam/model.onnx",
+                fallbackTokensUrl = "https://huggingface.co/willwade/mms-tts-multilingual-models-onnx/resolve/main/tam/tokens.txt",
+                fallbackConfigUrl = "https://huggingface.co/willwade/mms-tts-multilingual-models-onnx/resolve/main/tam/config.json",
+                hfRepoIdForAutoDiscovery = "sriram09764/itantra-tts-onnx"
             ),
             isBuiltIn = true
         ),
@@ -88,11 +96,14 @@ object BuiltInModelPacks {
             titleTa = "தமிழ் குரல் 2 · MMS-Tam VITS",
             subtitleTa = "இரண்டாம் நிலை தமிழ் VITS குரல் தொகுப்பு",
             licenseName = "CC-BY-NC 4.0 (Meta MMS-TTS)",
-            estimatedSizeMb = 142,
+            estimatedSizeMb = 115,
             source = ModelPackSource.MultiFile(
                 modelUrl = "https://huggingface.co/willwade/mms-tts-multilingual-models-onnx/resolve/main/tam/model.onnx",
                 tokensUrl = "https://huggingface.co/willwade/mms-tts-multilingual-models-onnx/resolve/main/tam/tokens.txt",
-                configUrl = "https://huggingface.co/willwade/mms-tts-multilingual-models-onnx/resolve/main/tam/config.json"
+                configUrl = "https://huggingface.co/willwade/mms-tts-multilingual-models-onnx/resolve/main/tam/config.json",
+                fallbackModelUrl = "https://huggingface.co/Symmetris-labs/tts-mms/resolve/main/tam/model.onnx",
+                fallbackTokensUrl = "https://huggingface.co/Symmetris-labs/tts-mms/resolve/main/tam/tokens.txt",
+                fallbackConfigUrl = "https://huggingface.co/Symmetris-labs/tts-mms/resolve/main/tam/config.json"
             ),
             isBuiltIn = true
         )

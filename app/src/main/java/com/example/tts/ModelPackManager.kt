@@ -16,10 +16,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -173,7 +175,7 @@ class ModelPackManager(
             return Result.failure(IllegalArgumentException("சரியான HTTP/HTTPS ZIP இணைப்பை உள்ளிடவும்."))
         }
         val cleanSha = expectedSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-        if (cleanSha != null && !Regex("^[0-9a-f]{64}$").matches(cleanSha)) {
+        if (cleanSha != null && !SHA256_REGEX.matches(cleanSha)) {
             return Result.failure(IllegalArgumentException("SHA-256 64 ஹெக்ஸ் எழுத்துகளாக இருக்க வேண்டும்."))
         }
 
@@ -275,21 +277,23 @@ class ModelPackManager(
         val zipPartFile = File(packDir, "pack.zip.part")
         val zipFinalFile = File(packDir, "pack.zip")
 
+        val resolvedSha = source.expectedZipSha256 ?: fetchHuggingFaceLfsSha256(source.zipUrl)
+
         downloadFileWithResume(
             url = source.zipUrl,
             partFile = zipPartFile,
             finalFile = zipFinalFile,
             labelTa = "ZIP தொகுப்பு",
-            expectedSha256 = source.expectedZipSha256
+            expectedSha256 = resolvedSha
         ) { downloaded, total ->
             updatePackState(def.id, PackTransferState.Downloading(downloaded, total, "pack.zip"))
         }
 
         updatePackState(def.id, PackTransferState.Verifying)
         val zipSha = computeSha256(zipFinalFile)
-        if (source.expectedZipSha256 != null && !zipSha.equals(source.expectedZipSha256, ignoreCase = true)) {
+        if (resolvedSha != null && !zipSha.equals(resolvedSha, ignoreCase = true)) {
             zipFinalFile.delete()
-            throw SecurityException("ZIP SHA-256 பொருந்தவில்லை! எதிர்பார்த்தது: ${source.expectedZipSha256.take(12)}…, கிடைத்தது: ${zipSha.take(12)}…")
+            throw SecurityException("ZIP SHA-256 பொருந்தவில்லை! எதிர்பார்த்தது: ${resolvedSha.take(12)}…, கிடைத்தது: ${zipSha.take(12)}…")
         }
 
         updatePackState(def.id, PackTransferState.Extracting)
@@ -300,9 +304,73 @@ class ModelPackManager(
         updatePackState(def.id, PackTransferState.Installed(manifest))
     }
 
+    internal data class ResolvedMultiFileUrls(
+        val modelUrl: String,
+        val tokensUrl: String,
+        val configUrl: String
+    )
+
     private suspend fun downloadMultiFilePack(
         def: ModelPackDefinition,
         source: ModelPackSource.MultiFile,
+        packDir: File
+    ) {
+        val candidates = buildMultiFileCandidates(source)
+        var lastError: Exception? = null
+
+        for ((index, candidate) in candidates.withIndex()) {
+            try {
+                downloadSingleMultiFileCandidate(
+                    def = def,
+                    candidate = candidate,
+                    pinnedModelSha = source.expectedModelSha256,
+                    packDir = packDir
+                )
+                return
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: HttpStatusException) {
+                lastError = e
+                // If 404 and we have another fallback candidate, clear partial files from failed source and try next
+                if (e.code == 404 && index < candidates.lastIndex) {
+                    clearModelArtifacts(packDir)
+                    continue
+                }
+                throw e
+            }
+        }
+        if (lastError != null) throw lastError
+    }
+
+    private fun buildMultiFileCandidates(source: ModelPackSource.MultiFile): List<ResolvedMultiFileUrls> {
+        val list = mutableListOf<ResolvedMultiFileUrls>()
+        val discovered = source.hfRepoIdForAutoDiscovery?.let { discoverTamilFolderUrls(it) }
+        if (discovered != null) {
+            list.add(discovered)
+        }
+        list.add(
+            ResolvedMultiFileUrls(
+                modelUrl = source.modelUrl,
+                tokensUrl = source.tokensUrl,
+                configUrl = source.configUrl
+            )
+        )
+        if (source.fallbackModelUrl != null && source.fallbackTokensUrl != null) {
+            list.add(
+                ResolvedMultiFileUrls(
+                    modelUrl = source.fallbackModelUrl,
+                    tokensUrl = source.fallbackTokensUrl,
+                    configUrl = source.fallbackConfigUrl ?: source.configUrl
+                )
+            )
+        }
+        return list.distinct()
+    }
+
+    private suspend fun downloadSingleMultiFileCandidate(
+        def: ModelPackDefinition,
+        candidate: ResolvedMultiFileUrls,
+        pinnedModelSha: String?,
         packDir: File
     ) {
         val modelPart = File(packDir, "model.onnx.part")
@@ -311,24 +379,41 @@ class ModelPackManager(
         val tokensFinal = File(packDir, "tokens.txt")
         val configPart = File(packDir, "config.json.part")
         val configFinal = File(packDir, "config.json")
+        val sourceMarkerFile = File(packDir, "source_url.txt")
+        val expectedShaCacheFile = File(packDir, "expected_model.sha256")
 
-        val serverModelSha = if (!modelFinal.exists()) {
+        // If switching fallback URLs, discard incompatible partial files from old URL
+        val prevUrl = sourceMarkerFile.takeIf { it.exists() }?.readText()?.trim()
+        if (prevUrl != null && prevUrl != candidate.modelUrl) {
+            clearModelArtifacts(packDir)
+        }
+        sourceMarkerFile.writeText(candidate.modelUrl)
+
+        val lfsExpectedSha = pinnedModelSha
+            ?: fetchHuggingFaceLfsSha256(candidate.modelUrl)
+            ?: expectedShaCacheFile.takeIf { it.exists() }?.readText()?.trim()?.takeIf { SHA256_REGEX.matches(it) }
+
+        if (lfsExpectedSha != null) {
+            expectedShaCacheFile.writeText(lfsExpectedSha)
+        }
+
+        val headerSha = if (!modelFinal.exists()) {
             downloadFileWithResume(
-                url = source.modelUrl,
+                url = candidate.modelUrl,
                 partFile = modelPart,
                 finalFile = modelFinal,
                 labelTa = "model.onnx",
-                expectedSha256 = source.expectedModelSha256
+                expectedSha256 = lfsExpectedSha
             ) { downloaded, total ->
                 updatePackState(def.id, PackTransferState.Downloading(downloaded, total, "model.onnx"))
             }
         } else {
-            source.expectedModelSha256
+            lfsExpectedSha
         }
 
         if (!tokensFinal.exists()) {
             downloadFileWithResume(
-                url = source.tokensUrl,
+                url = candidate.tokensUrl,
                 partFile = tokensPart,
                 finalFile = tokensFinal,
                 labelTa = "tokens.txt",
@@ -341,7 +426,7 @@ class ModelPackManager(
         if (!configFinal.exists()) {
             try {
                 downloadFileWithResume(
-                    url = source.configUrl,
+                    url = candidate.configUrl,
                     partFile = configPart,
                     finalFile = configFinal,
                     labelTa = "config.json",
@@ -361,21 +446,41 @@ class ModelPackManager(
         }
 
         updatePackState(def.id, PackTransferState.Verifying)
-        val expectedSha = source.expectedModelSha256 ?: serverModelSha
-        if (expectedSha != null && Regex("^[0-9a-fA-F]{64}$").matches(expectedSha)) {
+        val expectedSha = lfsExpectedSha ?: headerSha
+        if (expectedSha != null && SHA256_REGEX.matches(expectedSha)) {
             val actualSha = computeSha256(modelFinal)
             if (!actualSha.equals(expectedSha, ignoreCase = true)) {
                 modelFinal.delete()
+                modelPart.delete()
+                expectedShaCacheFile.delete()
                 throw SecurityException("model.onnx SHA-256 சரிபார்ப்பு தோல்வியடைந்தது!")
             }
         }
 
         if (modelFinal.length() < 1024L || tokensFinal.length() == 0L) {
+            modelFinal.delete()
             throw IOException("பதிவிறக்கிய மாதிரி கோப்புகள் முழுமையடையவில்லை.")
         }
 
+        expectedShaCacheFile.delete()
+        sourceMarkerFile.delete()
         val manifest = finalizeManifest(def, packDir, expectedSha)
         updatePackState(def.id, PackTransferState.Installed(manifest))
+    }
+
+    private fun clearModelArtifacts(packDir: File) {
+        listOf(
+            "model.onnx",
+            "model.onnx.part",
+            "tokens.txt",
+            "tokens.txt.part",
+            "config.json",
+            "config.json.part",
+            "expected_model.sha256",
+            "source_url.txt"
+        ).forEach { name ->
+            File(packDir, name).delete()
+        }
     }
 
     private suspend fun downloadFileWithResume(
@@ -394,7 +499,6 @@ class ModelPackManager(
 
         okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
             if (response.code == 416 && existingBytes > 0L) {
-                // Range not satisfiable; file may already be complete or mismatched
                 partFile.delete()
                 existingBytes = 0L
                 return downloadFileWithResume(url, partFile, finalFile, labelTa, expectedSha256, onProgress)
@@ -415,11 +519,8 @@ class ModelPackManager(
             val contentLen = body.contentLength()
             val totalBytes = if (contentLen > 0L) existingBytes + contentLen else -1L
 
-            val linkedEtag = response.header("X-Linked-Etag")
-                ?: response.header("ETag")
-            val serverSha = linkedEtag
-                ?.trim('"', ' ')
-                ?.takeIf { Regex("^[0-9a-fA-F]{64}$").matches(it) }
+            // Only trust X-Linked-Etag from huggingface.co in the redirect chain (never CDN ETag)
+            val hubSha = extractHfLinkedSha256FromResponseChain(response)
 
             val buffer = ByteArray(64 * 1024)
             var downloaded = existingBytes
@@ -446,8 +547,93 @@ class ModelPackManager(
                 partFile.copyTo(finalFile, overwrite = true)
                 partFile.delete()
             }
-            return expectedSha256 ?: serverSha
+            return expectedSha256 ?: hubSha
         }
+    }
+
+    /**
+     * Queries HuggingFace Tree API for the authentic Git-LFS SHA-256 (`lfs.oid`) of a file.
+     * Avoids Xet/CDN ETag hashes which do not equal the raw file SHA-256.
+     */
+    internal fun fetchHuggingFaceLfsSha256(fileUrl: String): String? {
+        val parsed = parseHuggingFaceResolveUrl(fileUrl) ?: return null
+        val treeDir = parsed.filePath.substringBeforeLast('/', "")
+        val apiUrl = if (treeDir.isEmpty()) {
+            "https://huggingface.co/api/models/${parsed.repoId}/tree/${parsed.revision}"
+        } else {
+            "https://huggingface.co/api/models/${parsed.repoId}/tree/${parsed.revision}/$treeDir"
+        }
+        return try {
+            val req = Request.Builder().url(apiUrl).get().build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string() ?: return@use null
+                extractLfsSha256FromTreeJson(body, parsed.filePath)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun discoverTamilFolderUrls(repoId: String): ResolvedMultiFileUrls? {
+        val candidateFolders = listOf("tam", "ta", "tamil", "ta-IN", "vits-mms-tam")
+        for (folder in candidateFolders) {
+            try {
+                val apiUrl = "https://huggingface.co/api/models/$repoId/tree/main/$folder"
+                val req = Request.Builder().url(apiUrl).get().build()
+                okHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body?.string() ?: return@use
+                    val entries = json.decodeFromString<List<HfTreeEntry>>(body)
+                    val hasModel = entries.any { it.path.endsWith("/model.onnx") || it.path == "model.onnx" }
+                    val hasTokens = entries.any { it.path.endsWith("/tokens.txt") || it.path == "tokens.txt" }
+                    if (hasModel && hasTokens) {
+                        val base = "https://huggingface.co/$repoId/resolve/main/$folder"
+                        return ResolvedMultiFileUrls(
+                            modelUrl = "$base/model.onnx",
+                            tokensUrl = "$base/tokens.txt",
+                            configUrl = "$base/config.json"
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    internal fun extractLfsSha256FromTreeJson(treeJson: String, targetPath: String): String? {
+        return try {
+            val entries = json.decodeFromString<List<HfTreeEntry>>(treeJson)
+            val entry = entries.find { it.path == targetPath } ?: return null
+            entry.lfs?.oid?.trim()?.takeIf { SHA256_REGEX.matches(it) }?.lowercase()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun parseHuggingFaceResolveUrl(url: String): ParsedHfUrl? {
+        val match = HF_RESOLVE_REGEX.matchEntire(url.trim()) ?: return null
+        return ParsedHfUrl(
+            repoId = "${match.groupValues[1]}/${match.groupValues[2]}",
+            revision = match.groupValues[3],
+            filePath = match.groupValues[4]
+        )
+    }
+
+    private fun extractHfLinkedSha256FromResponseChain(response: Response): String? {
+        // Walk from the final response back through prior 302 responses
+        val chain = generateSequence(response) { it.priorResponse }
+        for (resp in chain) {
+            val host = resp.request.url.host.lowercase()
+            if (host == "huggingface.co" || host.endsWith(".huggingface.co")) {
+                val linked = resp.header("X-Linked-Etag")
+                    ?.trim('"', ' ')
+                    ?.takeIf { SHA256_REGEX.matches(it) }
+                if (linked != null) return linked.lowercase()
+            }
+        }
+        return null
     }
 
     private fun extractAndValidateZip(zipFile: File, targetDir: File) {
@@ -610,4 +796,29 @@ class ModelPackManager(
     }
 
     class HttpStatusException(val code: Int, message: String) : IOException(message)
+
+    @Serializable
+    internal data class HfLfsInfo(
+        val oid: String = "",
+        val size: Long = 0L
+    )
+
+    @Serializable
+    internal data class HfTreeEntry(
+        val type: String = "",
+        val path: String = "",
+        val size: Long = 0L,
+        val lfs: HfLfsInfo? = null
+    )
+
+    internal data class ParsedHfUrl(
+        val repoId: String,
+        val revision: String,
+        val filePath: String
+    )
+
+    companion object {
+        private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
+        private val HF_RESOLVE_REGEX = Regex("""^https://huggingface\.co/([^/]+)/([^/]+)/resolve/([^/]+)/(.+)$""")
+    }
 }

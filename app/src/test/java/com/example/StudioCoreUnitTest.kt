@@ -53,4 +53,15 @@ class StudioCoreUnitTest {
             tmp.delete()
         }
     }
+
+    @Test
+    fun hfUrlAndTreeSha256Regex_matchesStandardResolveUrl() {
+        val url = "https://huggingface.co/Symmetris-labs/tts-mms/resolve/main/tam/model.onnx"
+        val match = Regex("""^https://huggingface\.co/([^/]+)/([^/]+)/resolve/([^/]+)/(.+)$""").matchEntire(url)
+        assertTrue(match != null)
+        assertEquals("Symmetris-labs", match!!.groupValues[1])
+        assertEquals("tts-mms", match.groupValues[2])
+        assertEquals("main", match.groupValues[3])
+        assertEquals("tam/model.onnx", match.groupValues[4])
+    }
 }
