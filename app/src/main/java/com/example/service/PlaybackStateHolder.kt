@@ -21,6 +21,10 @@ data class PlaybackUiState(
     val currentSentenceText: String = "",
     val activePackId: String? = null,
     val speed: Float = 1.0f,
+    val sampleRate: Int = 16000,
+    val voiceProfileId: Long? = null,
+    val voiceProfileName: String? = null,
+    val voiceProfileF0Hz: Float = 0f,
     val synthesizedWavFile: File? = null,
     val errorMessageTa: String? = null,
     val durationMs: Long = 0L

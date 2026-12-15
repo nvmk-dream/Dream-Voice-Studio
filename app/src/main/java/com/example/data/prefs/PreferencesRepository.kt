@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -16,12 +17,17 @@ class PreferencesRepository(private val context: Context) {
 
     private object Keys {
         val ACTIVE_PACK_ID = stringPreferencesKey("active_pack_id")
+        val SELECTED_PROFILE_ID = longPreferencesKey("selected_profile_id")
         val LAST_SPEED = floatPreferencesKey("last_speed")
         val CUSTOM_PACKS_JSON = stringPreferencesKey("custom_packs_json")
     }
 
     val activePackId: Flow<String?> = context.dataStore.data.map { prefs ->
         prefs[Keys.ACTIVE_PACK_ID]
+    }
+
+    val selectedProfileId: Flow<Long?> = context.dataStore.data.map { prefs ->
+        prefs[Keys.SELECTED_PROFILE_ID]
     }
 
     val lastSpeed: Flow<Float> = context.dataStore.data.map { prefs ->
@@ -38,6 +44,16 @@ class PreferencesRepository(private val context: Context) {
                 prefs.remove(Keys.ACTIVE_PACK_ID)
             } else {
                 prefs[Keys.ACTIVE_PACK_ID] = packId
+            }
+        }
+    }
+
+    suspend fun setSelectedProfileId(profileId: Long?) {
+        context.dataStore.edit { prefs ->
+            if (profileId == null || profileId <= 0L) {
+                prefs.remove(Keys.SELECTED_PROFILE_ID)
+            } else {
+                prefs[Keys.SELECTED_PROFILE_ID] = profileId
             }
         }
     }

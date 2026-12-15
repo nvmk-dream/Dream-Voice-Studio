@@ -81,6 +81,7 @@ fun DreamVoiceApp(viewModel: StudioViewModel = viewModel()) {
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
     val previewingProfileId by viewModel.previewingProfileId.collectAsStateWithLifecycle()
     val audioImportState by viewModel.audioImportState.collectAsStateWithLifecycle()
+    val selectedProfileId by viewModel.selectedProfileId.collectAsStateWithLifecycle()
 
     LaunchedEffect(uiMessage) {
         val msg = uiMessage
@@ -236,9 +237,12 @@ fun DreamVoiceApp(viewModel: StudioViewModel = viewModel()) {
                     GenerateScreen(
                         installedPacks = installedPacks,
                         activePackId = activePackId,
+                        voiceProfiles = voiceProfiles,
+                        selectedProfileId = selectedProfileId,
                         speed = speed,
                         playbackState = playbackState,
                         onSelectPack = viewModel::selectActivePack,
+                        onSelectProfile = viewModel::selectVoiceProfile,
                         onSpeedChange = viewModel::updateSpeed,
                         onGenerate = viewModel::generateAndPlay,
                         onPlay = viewModel::playOrResume,
@@ -252,17 +256,20 @@ fun DreamVoiceApp(viewModel: StudioViewModel = viewModel()) {
                 composable<StudioRoute.Voices> {
                     VoicesScreen(
                         profiles = voiceProfiles,
+                        selectedProfileId = selectedProfileId,
                         previewingProfileId = previewingProfileId,
                         audioImportState = audioImportState,
                         onRecordNewClick = {
                             navController.navigate(StudioRoute.RecordSample)
                         },
+                        onSelectProfile = viewModel::selectVoiceProfile,
                         onTogglePreview = viewModel::togglePreviewProfile,
                         onRenameProfile = viewModel::renameProfile,
                         onDeleteProfile = viewModel::deleteProfile,
                         onExportZip = viewModel::exportProfileZip,
                         onImportZip = viewModel::importProfileZip,
                         onImportAudioFile = viewModel::importAudioForProfileDialog,
+                        onReimportProfileAudio = viewModel::reimportAudioForProfile,
                         onConfirmSaveImportedAudio = viewModel::confirmSaveImportedAudio,
                         onDismissAudioImport = viewModel::dismissAudioImportDialog
                     )

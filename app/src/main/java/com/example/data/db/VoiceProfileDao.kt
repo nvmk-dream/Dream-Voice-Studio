@@ -20,6 +20,19 @@ interface VoiceProfileDao {
     @Query("UPDATE VoiceProfile SET name = :newName WHERE id = :id")
     suspend fun rename(id: Long, newName: String)
 
+    @Query(
+        "UPDATE VoiceProfile SET wavPath = :wavPath, sid = :sid, embedding = :embedding, " +
+            "f0Median = :f0Median, needsReimport = :needsReimport WHERE id = :id"
+    )
+    suspend fun updateAudioAndSpeakerInfo(
+        id: Long,
+        wavPath: String,
+        sid: Int,
+        embedding: FloatArray,
+        f0Median: Float,
+        needsReimport: Boolean
+    )
+
     @Query("DELETE FROM VoiceProfile WHERE id = :id")
     suspend fun deleteById(id: Long)
 }

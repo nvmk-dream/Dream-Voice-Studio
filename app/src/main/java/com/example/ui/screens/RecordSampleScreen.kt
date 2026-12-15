@@ -60,10 +60,13 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.audio.RecordingState
+import com.example.audio.SpeakerEmbedder
+import com.example.audio.WavAudioUtil
 import com.example.ui.components.LiveWaveformBars
 import com.example.ui.theme.StudioNumericFontFamily
 import com.example.ui.theme.SuccessGreen
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -304,6 +307,9 @@ fun RecordSampleScreen(
                             }
 
                             is RecordingState.Ready -> {
+                                val detectedF0 = remember(recordingState.processedPcm) {
+                                    SpeakerEmbedder.estimateMedianF0Hz(recordingState.processedPcm, WavAudioUtil.SAMPLE_RATE)
+                                }
                                 Surface(
                                     color = SuccessGreen.copy(alpha = 0.16f),
                                     shape = MaterialTheme.shapes.small
@@ -316,8 +322,13 @@ fun RecordSampleScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = SuccessGreen)
+                                        val pitchSuffix = if (detectedF0 > 0f) {
+                                            " · சராசரி சுருதி: ${detectedF0.roundToInt()} Hz"
+                                        } else {
+                                            ""
+                                        }
                                         Text(
-                                            text = "தயார் · மௌனம் நீக்கப்பட்டு 24 kHz WAV ஆக செயலாக்கப்பட்டது (${String.format(Locale.US, "%.1f", recordingState.durationMs / 1000.0)} வி)",
+                                            text = "தயார் · மௌனம் நீக்கப்பட்டு 24 kHz WAV ஆக செயலாக்கப்பட்டது (${String.format(Locale.US, "%.1f", recordingState.durationMs / 1000.0)} வி)$pitchSuffix",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = SuccessGreen
                                         )

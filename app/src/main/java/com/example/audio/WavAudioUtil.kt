@@ -5,14 +5,18 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 object WavAudioUtil {
     const val SAMPLE_RATE = 24000
     const val CHANNELS = 1
     const val BITS_PER_SAMPLE = 16
+    private const val SINC_HALF_WIDTH = 16
 
     fun writePcm16Wav(file: File, pcm: ShortArray, sampleRate: Int = SAMPLE_RATE) {
         file.parentFile?.mkdirs()
@@ -53,11 +57,14 @@ object WavAudioUtil {
             require(bytes.size >= 44) { "செல்லுபடியாகாத WAV கோப்பு" }
             val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             val sampleRate = bb.getInt(24)
+            require(sampleRate in 8000..96000) { "ஆதரிக்கப்படாத WAV மாதிரி விகிதம்: $sampleRate Hz" }
             val dataOffset = findDataChunkOffset(bytes) ?: 44
+            require(dataOffset in 44..bytes.size) { "செல்லுபடியாகாத WAV தரவுப் பகுதி" }
             val sampleCount = (bytes.size - dataOffset) / 2
             val out = ShortArray(sampleCount)
             bb.position(dataOffset)
             for (i in 0 until sampleCount) {
+                if (bb.remaining() < 2) break
                 out[i] = bb.short
             }
             return sampleRate to out
@@ -71,7 +78,8 @@ object WavAudioUtil {
             val size = ByteBuffer.wrap(bytes, pos + 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
             if (id == "data") return pos + 8
             if (size < 0) return null
-            pos += 8 + size
+            val padded = size + (size and 1)
+            pos += 8 + padded
         }
         return null
     }
@@ -140,7 +148,7 @@ object WavAudioUtil {
 
     /**
      * Downmixes interleaved multi-channel PCM float samples (range -1f..1f) to mono
-     * and linearly resamples to 24 kHz 16-bit PCM, capping at [maxOutSamples].
+     * and applies Blackman-windowed sinc resampling to 24 kHz 16-bit PCM to eliminate aliasing.
      */
     fun downmixAndResampleTo24kMono(
         interleaved: FloatArray,
@@ -152,37 +160,80 @@ object WavAudioUtil {
         val frameCount = interleaved.size / channels
         if (frameCount <= 0) return ShortArray(0)
 
-        val mono = FloatArray(frameCount)
-        if (channels == 1) {
-            System.arraycopy(interleaved, 0, mono, 0, frameCount)
+        val mono = if (channels == 1) {
+            if (interleaved.size == frameCount) interleaved else interleaved.copyOf(frameCount)
         } else {
-            for (f in 0 until frameCount) {
+            FloatArray(frameCount) { f ->
                 var sum = 0f
                 val base = f * channels
                 for (c in 0 until channels) {
                     sum += interleaved[base + c]
                 }
-                mono[f] = sum / channels
+                sum / channels
             }
         }
 
-        if (srcRate == SAMPLE_RATE) {
-            val outLen = minOf(mono.size, maxOutSamples)
+        return resampleWindowedSinc(
+            samples = mono,
+            srcRate = srcRate,
+            dstRate = SAMPLE_RATE,
+            pitchRatio = 1.0f,
+            maxOutSamples = maxOutSamples
+        )
+    }
+
+    /**
+     * Blackman-windowed sinc resampler supporting arbitrary sample-rate conversion and pitch shifting.
+     * Effective step = (srcRate / dstRate) * pitchRatio.
+     */
+    fun resampleWindowedSinc(
+        samples: FloatArray,
+        srcRate: Int,
+        dstRate: Int,
+        pitchRatio: Float = 1.0f,
+        maxOutSamples: Int = Int.MAX_VALUE
+    ): ShortArray {
+        if (samples.isEmpty() || srcRate <= 0 || dstRate <= 0 || pitchRatio <= 0f) return ShortArray(0)
+        val step = (srcRate.toDouble() / dstRate.toDouble()) * pitchRatio.toDouble()
+        if (abs(step - 1.0) < 1e-6) {
+            val outLen = minOf(samples.size, maxOutSamples)
             return ShortArray(outLen) { i ->
-                (mono[i].coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+                (samples[i].coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
             }
         }
 
-        val ratio = srcRate.toDouble() / SAMPLE_RATE.toDouble()
-        val rawOutLen = (mono.size / ratio).toInt().coerceAtLeast(1)
-        val outLen = minOf(rawOutLen, maxOutSamples)
+        val outLen = minOf((samples.size / step).toInt().coerceAtLeast(1), maxOutSamples)
+        // Low-pass cutoff below destination Nyquist when downsampling to prevent aliasing
+        val cutoff = if (step > 1.0) 0.45 / step else 0.45
+        val halfWidth = if (step > 2.5) (SINC_HALF_WIDTH * (step / 2.0)).toInt().coerceAtMost(48) else SINC_HALF_WIDTH
+        val winSize = 2.0 * halfWidth
+
         return ShortArray(outLen) { i ->
-            val srcPos = i * ratio
-            val idx0 = srcPos.toInt().coerceIn(0, mono.lastIndex)
-            val idx1 = (idx0 + 1).coerceIn(0, mono.lastIndex)
-            val frac = (srcPos - idx0).toFloat()
-            val sample = mono[idx0] + (mono[idx1] - mono[idx0]) * frac
-            (sample.coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+            val center = i * step
+            val kStart = (kotlin.math.ceil(center - halfWidth).toInt()).coerceAtLeast(0)
+            val kEnd = (kotlin.math.floor(center + halfWidth).toInt()).coerceAtMost(samples.lastIndex)
+
+            var acc = 0.0
+            var weightSum = 0.0
+            for (k in kStart..kEnd) {
+                val x = k - center
+                val sinc = if (abs(x) < 1e-9) {
+                    2.0 * cutoff
+                } else {
+                    sin(2.0 * PI * cutoff * x) / (PI * x)
+                }
+                val normPos = (x + halfWidth) / winSize
+                val blackman = if (normPos in 0.0..1.0) {
+                    0.42 - 0.5 * cos(2.0 * PI * normPos) + 0.08 * cos(4.0 * PI * normPos)
+                } else {
+                    0.0
+                }
+                val w = sinc * blackman
+                acc += samples[k] * w
+                weightSum += w
+            }
+            val value = if (abs(weightSum) > 1e-9) (acc / weightSum).toFloat() else 0f
+            (value.coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
         }
     }
 }

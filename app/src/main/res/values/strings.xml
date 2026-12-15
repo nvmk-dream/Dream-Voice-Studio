@@ -56,8 +56,14 @@
     <string name="voices_export_zip">ZIP ஏற்றுமதி</string>
     <string name="voices_rename">பெயர் மாற்று</string>
     <string name="voices_delete">நீக்கு</string>
+    <string name="voices_select">தேர்ந்தெடு</string>
+    <string name="voices_selected">தேர்ந்தெடுக்கப்பட்டது</string>
+    <string name="voices_reimport_banner">இந்தக் குரலை மீண்டும் பதிவேற்றுங்கள்</string>
+    <string name="voices_pitch_hz">சராசரி சுருதி: %1$d Hz</string>
     <string name="voices_empty_title">சேமித்த குரல் மாதிரிகள் இல்லை</string>
     <string name="voices_empty_desc">3–10 வினாடிகள் தெளிவான தமிழ் குரல் மாதிரியைப் பதிவு செய்து அல்லது MP3/WAV கோப்பைப் பதிவேற்றிச் சேமிக்கவும்.</string>
+    <string name="generate_profile_label">குரல் மாதிரி (சுயவிவரம்)</string>
+    <string name="generate_profile_default">இயல்புநிலை மாதிரி</string>
     <string name="sample_screen_title">குரல் மாதிரி பதிவு</string>
     <string name="sample_name_label">சுயவிவரப் பெயர்</string>
     <string name="sample_name_hint">எ.கா: என் தமிழ் குரல்</string>

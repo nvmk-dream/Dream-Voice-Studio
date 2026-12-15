@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.db.VoiceProfile
 import com.example.service.PlaybackPhase
 import com.example.service.PlaybackUiState
 import com.example.tts.ModelPackUiItem
@@ -85,9 +86,12 @@ private val SampleTamilTexts = listOf(
 fun GenerateScreen(
     installedPacks: List<ModelPackUiItem>,
     activePackId: String?,
+    voiceProfiles: List<VoiceProfile>,
+    selectedProfileId: Long?,
     speed: Float,
     playbackState: PlaybackUiState,
     onSelectPack: (String) -> Unit,
+    onSelectProfile: (Long?) -> Unit,
     onSpeedChange: (Float) -> Unit,
     onGenerate: (String) -> Unit,
     onPlay: () -> Unit,
@@ -240,6 +244,66 @@ fun GenerateScreen(
                         }
                     }
 
+                    Text(
+                        text = stringResource(R.string.generate_profile_label),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedProfileId == null,
+                            onClick = { onSelectProfile(null) },
+                            label = { Text(stringResource(R.string.generate_profile_default)) },
+                            modifier = Modifier.testTag("profile_chip_default")
+                        )
+                        voiceProfiles.forEach { profile ->
+                            val isSelected = profile.id == selectedProfileId
+                            val pitchText = if (profile.f0Median > 0f) " · ${profile.f0Median.roundToInt()} Hz" else ""
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { onSelectProfile(profile.id) },
+                                label = { Text("${profile.name}$pitchText") },
+                                modifier = Modifier.testTag("profile_chip_${profile.id}")
+                            )
+                        }
+                    }
+
+                    val activeProfile = remember(voiceProfiles, selectedProfileId) {
+                        voiceProfiles.find { it.id == selectedProfileId }
+                    }
+                    if (activeProfile != null) {
+                        if (activeProfile.needsReimport) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = MaterialTheme.shapes.small,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                modifier = Modifier.testTag("generate_reimport_banner")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.voices_reimport_banner),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp)
+                                )
+                            }
+                        } else if (activeProfile.f0Median > 0f) {
+                            Text(
+                                text = stringResource(R.string.voices_pitch_hz, activeProfile.f0Median.roundToInt()),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = StudioNumericFontFamily,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.testTag("generate_selected_pitch")
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -310,10 +374,13 @@ fun GenerateScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val khzText = remember(playbackState.sampleRate) {
+                                String.format(Locale.US, "%.1f kHz", playbackState.sampleRate / 1000.0)
+                            }
                             Text(
                                 text = when (playbackState.phase) {
-                                    PlaybackPhase.SYNTHESIZING_AND_PLAYING -> "உருவாக்கி இயக்கப்படுகிறது (24 kHz)"
-                                    PlaybackPhase.PLAYING_CACHED -> "மீண்டும் இயக்கப்படுகிறது (24 kHz)"
+                                    PlaybackPhase.SYNTHESIZING_AND_PLAYING -> "உருவாக்கி இயக்கப்படுகிறது ($khzText)"
+                                    PlaybackPhase.PLAYING_CACHED -> "மீண்டும் இயக்கப்படுகிறது ($khzText)"
                                     PlaybackPhase.PAUSED -> "இடைநிறுத்தப்பட்டது"
                                     PlaybackPhase.COMPLETED -> "நிறைவடைந்தது · ${String.format(Locale.US, "%.1f", playbackState.durationMs / 1000.0)} வி"
                                     else -> ""

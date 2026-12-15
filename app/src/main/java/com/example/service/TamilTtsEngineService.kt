@@ -7,7 +7,6 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.TextToSpeechService
 import com.example.DreamVoiceApplication
 import com.example.tts.MemoryGuard
-import com.example.tts.SherpaTtsEngine
 import com.example.tts.TamilTextSplitter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -55,13 +54,6 @@ class TamilTtsEngineService : TextToSpeechService() {
         stopRequested = false
         app.ttsEngine.resetCancel()
 
-        val text = request.charSequenceText?.toString()?.trim().orEmpty()
-        if (text.isEmpty()) {
-            callback.start(SherpaTtsEngine.OUTPUT_SAMPLE_RATE, AudioFormat.ENCODING_PCM_16BIT, 1)
-            callback.done()
-            return
-        }
-
         app.modelPackManager.refreshAllPacks()
         val installedPacks = app.modelPackManager.getInstalledPacks()
         if (installedPacks.isEmpty()) {
@@ -73,43 +65,62 @@ class TamilTtsEngineService : TextToSpeechService() {
         val packId = installedPacks.find { it.definition.id == preferredPackId }?.definition?.id
             ?: installedPacks.first().definition.id
 
+        val packSampleRate = app.ttsEngine.getPackSampleRate(packId)
+        val text = request.charSequenceText?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) {
+            callback.start(packSampleRate, AudioFormat.ENCODING_PCM_16BIT, 1)
+            callback.done()
+            return
+        }
+
         val sentences = TamilTextSplitter.splitIntoSentences(text)
         if (MemoryGuard.checkBeforeBatch(this, sentences.size).isFailure) {
             callback.error(TextToSpeech.ERROR_SYNTHESIS)
             return
         }
 
+        val selectedProfileId = runBlocking { app.preferencesRepository.selectedProfileId.first() }
+        val voiceProfile = if (selectedProfileId != null) {
+            runBlocking { app.voiceProfileRepository.getById(selectedProfileId) }
+        } else {
+            null
+        }
         val speechRate = ((request.speechRate / 100f).coerceIn(0.5f, 2.0f))
 
-        callback.start(SherpaTtsEngine.OUTPUT_SAMPLE_RATE, AudioFormat.ENCODING_PCM_16BIT, 1)
+        callback.start(packSampleRate, AudioFormat.ENCODING_PCM_16BIT, 1)
         val maxChunkBytes = callback.maxBufferSize.coerceAtLeast(1024)
 
         runBlocking {
-            for (sentence in sentences) {
-                if (stopRequested) break
-                val res = app.ttsEngine.synthesizeChunk(
-                    packId = packId,
-                    text = sentence,
-                    speed = speechRate,
-                    onPcmChunk = { pcm24k ->
-                        if (stopRequested) return@synthesizeChunk
-                        val bb = ByteBuffer.allocate(pcm24k.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-                        for (s in pcm24k) bb.putShort(s)
-                        val bytes = bb.array()
-                        var offset = 0
-                        while (offset < bytes.size && !stopRequested) {
-                            val len = minOf(maxChunkBytes, bytes.size - offset)
-                            callback.audioAvailable(bytes, offset, len)
-                            offset += len
+            try {
+                for (sentence in sentences) {
+                    if (stopRequested) break
+                    val res = app.ttsEngine.synthesizeChunk(
+                        packId = packId,
+                        text = sentence,
+                        speed = speechRate,
+                        voiceProfile = voiceProfile,
+                        onPcmChunk = { pcm ->
+                            if (stopRequested) return@synthesizeChunk
+                            val bb = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+                            for (s in pcm) bb.putShort(s)
+                            val bytes = bb.array()
+                            var offset = 0
+                            while (offset < bytes.size && !stopRequested) {
+                                val len = minOf(maxChunkBytes, bytes.size - offset)
+                                callback.audioAvailable(bytes, offset, len)
+                                offset += len
+                            }
                         }
+                    )
+                    if (res.isFailure && !stopRequested) {
+                        callback.error(TextToSpeech.ERROR_SYNTHESIS)
+                        return@runBlocking
                     }
-                )
-                if (res.isFailure && !stopRequested) {
-                    callback.error(TextToSpeech.ERROR_SYNTHESIS)
-                    return@runBlocking
                 }
+                callback.done()
+            } finally {
+                app.ttsEngine.releaseEngine()
             }
-            callback.done()
         }
     }
 }

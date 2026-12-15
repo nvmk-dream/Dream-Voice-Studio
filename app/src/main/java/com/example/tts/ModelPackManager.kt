@@ -22,6 +22,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -29,6 +30,7 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
 
@@ -42,9 +44,15 @@ class ModelPackManager(
         prettyPrint = true
     }
 
+    private data class CachedIntegrity(
+        val mtimeKey: String,
+        val manifest: InstalledPackManifest
+    )
+
     private val modelsRootDir = File(context.filesDir, "models").apply { mkdirs() }
     private val customDefsFile = File(modelsRootDir, "custom_packs.json")
     private val activeJobs = mutableMapOf<String, Job>()
+    private val integrityCache = ConcurrentHashMap<String, CachedIntegrity>()
 
     private val _packs = MutableStateFlow<List<ModelPackUiItem>>(emptyList())
     val packs: StateFlow<List<ModelPackUiItem>> = _packs.asStateFlow()
@@ -142,6 +150,7 @@ class ModelPackManager(
     fun deletePack(packId: String) {
         activeJobs[packId]?.cancel()
         activeJobs.remove(packId)
+        integrityCache.remove(packId)
         val dir = getPackDir(packId)
         if (dir.exists()) {
             dir.deleteRecursively()
@@ -157,6 +166,7 @@ class ModelPackManager(
     fun redownloadPack(packId: String) {
         activeJobs[packId]?.cancel()
         activeJobs.remove(packId)
+        integrityCache.remove(packId)
         val dir = getPackDir(packId)
         if (dir.exists()) {
             dir.deleteRecursively()
@@ -229,9 +239,11 @@ class ModelPackManager(
             zipFile.delete()
 
             val manifest = finalizeManifest(customDef, packDir, archiveSha)
+            integrityCache.remove(packId)
             updatePackState(packId, PackTransferState.Installed(manifest))
             Result.success(packId)
         } catch (e: Exception) {
+            integrityCache.remove(packId)
             packDir.deleteRecursively()
             val remaining = loadCustomDefinitions().filterNot { it.id == packId }
             saveCustomDefinitions(remaining)
@@ -244,16 +256,24 @@ class ModelPackManager(
         val dir = getPackDir(packId)
         val manifestFile = File(dir, "pack_manifest.json")
         if (!manifestFile.exists()) {
+            integrityCache.remove(packId)
             return Result.failure(IllegalStateException("தொகுப்பு மேனிஃபெஸ்ட் இல்லை. மீண்டும் பதிவிறக்கவும்."))
         }
         return try {
-            val manifest = json.decodeFromString<InstalledPackManifest>(manifestFile.readText())
             val modelFile = File(dir, "model.onnx")
             val tokensFile = File(dir, "tokens.txt")
             val configFile = File(dir, "config.json")
             if (!modelFile.exists() || !tokensFile.exists() || !configFile.exists()) {
+                integrityCache.remove(packId)
                 return Result.failure(IllegalStateException("தேவையான மாதிரி கோப்புகள் (model.onnx/tokens.txt/config.json) காணவில்லை."))
             }
+            val mtimeKey = buildMtimeKey(packId, manifestFile, modelFile, tokensFile, configFile)
+            val cached = integrityCache[packId]
+            if (cached != null && cached.mtimeKey == mtimeKey) {
+                return Result.success(cached.manifest)
+            }
+
+            val manifest = json.decodeFromString<InstalledPackManifest>(manifestFile.readText())
             val actualModelSha = computeSha256(modelFile)
             val actualTokensSha = computeSha256(tokensFile)
             val actualConfigSha = computeSha256(configFile)
@@ -261,12 +281,26 @@ class ModelPackManager(
                 actualTokensSha != manifest.tokensSha256 ||
                 actualConfigSha != manifest.configSha256
             ) {
+                integrityCache.remove(packId)
                 return Result.failure(IllegalStateException("SHA-256 சரிபார்ப்பு தோல்வியடைந்தது! கோப்பு சிதைந்துள்ளது."))
             }
+            integrityCache[packId] = CachedIntegrity(mtimeKey, manifest)
+            StudioLog.d(TAG, "Pack integrity verified & cached: pack=$packId key=$mtimeKey")
             Result.success(manifest)
         } catch (e: Exception) {
+            integrityCache.remove(packId)
             Result.failure(e)
         }
+    }
+
+    private fun buildMtimeKey(
+        packId: String,
+        manifestFile: File,
+        modelFile: File,
+        tokensFile: File,
+        configFile: File
+    ): String {
+        return "$packId:${manifestFile.lastModified()}:${modelFile.lastModified()}:${tokensFile.lastModified()}:${configFile.lastModified()}"
     }
 
     private suspend fun downloadZipPack(
@@ -301,6 +335,7 @@ class ModelPackManager(
         zipFinalFile.delete()
 
         val manifest = finalizeManifest(def, packDir, zipSha)
+        integrityCache.remove(def.id)
         updatePackState(def.id, PackTransferState.Installed(manifest))
     }
 
@@ -465,6 +500,7 @@ class ModelPackManager(
         expectedShaCacheFile.delete()
         sourceMarkerFile.delete()
         val manifest = finalizeManifest(def, packDir, expectedSha)
+        integrityCache.remove(def.id)
         updatePackState(def.id, PackTransferState.Installed(manifest))
     }
 
@@ -570,7 +606,8 @@ class ModelPackManager(
                 val body = resp.body?.string() ?: return@use null
                 extractLfsSha256FromTreeJson(body, parsed.filePath)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            StudioLog.w(TAG, "HF LFS SHA lookup failed for $fileUrl", e)
             null
         }
     }
@@ -596,7 +633,8 @@ class ModelPackManager(
                         )
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                StudioLog.w(TAG, "HF discovery failed for $repoId/$folder", e)
             }
         }
         return null
@@ -607,7 +645,8 @@ class ModelPackManager(
             val entries = json.decodeFromString<List<HfTreeEntry>>(treeJson)
             val entry = entries.find { it.path == targetPath } ?: return null
             entry.lfs?.oid?.trim()?.takeIf { SHA256_REGEX.matches(it) }?.lowercase()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            StudioLog.w(TAG, "HF tree JSON parse error for $targetPath", e)
             null
         }
     }
@@ -646,20 +685,30 @@ class ModelPackManager(
             var entry = zis.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory) {
-                    val fileName = File(entry.name).name
-                    val targetName = when (fileName) {
-                        "model.onnx", "tokens.txt", "config.json" -> fileName
+                    val normalizedEntry = entry.name.replace('\\', '/')
+                    val fileName = File(normalizedEntry).name
+                    val espeakMarker = "espeak-ng-data/"
+                    val espeakIdx = normalizedEntry.indexOf(espeakMarker)
+                    val targetFile: File? = when {
+                        fileName == "model.onnx" || fileName == "tokens.txt" || fileName == "config.json" ||
+                            fileName == "lexicon.txt" || fileName == "speaker_embeddings.json" -> {
+                            File(targetDir, fileName)
+                        }
+                        espeakIdx >= 0 -> {
+                            val rel = normalizedEntry.substring(espeakIdx)
+                            File(targetDir, rel)
+                        }
                         else -> null
                     }
-                    if (targetName != null) {
-                        val outFile = File(targetDir, targetName)
-                        if (!outFile.canonicalPath.startsWith(canonicalTarget)) {
+                    if (targetFile != null) {
+                        if (!targetFile.canonicalPath.startsWith(canonicalTarget)) {
                             throw SecurityException("பாதுகாப்பற்ற ZIP பாதை கண்டறியப்பட்டது: ${entry.name}")
                         }
-                        FileOutputStream(outFile).use { fos ->
+                        targetFile.parentFile?.mkdirs()
+                        FileOutputStream(targetFile).use { fos ->
                             zis.copyTo(fos)
                         }
-                        when (targetName) {
+                        when (fileName) {
                             "model.onnx" -> foundModel = true
                             "tokens.txt" -> foundTokens = true
                             "config.json" -> foundConfig = true
@@ -681,6 +730,20 @@ class ModelPackManager(
         }
     }
 
+    private data class ParsedPackConfig(
+        val sampleRate: Int,
+        val lexicon: String,
+        val dataDir: String,
+        val noiseScale: Float,
+        val noiseScaleW: Float,
+        val lengthScale: Float,
+        val modelType: String,
+        val language: String,
+        val numSpeakers: Int,
+        val baseF0Hz: Float,
+        val supportsSpeakerEmbedding: Boolean
+    )
+
     private fun finalizeManifest(
         def: ModelPackDefinition,
         packDir: File,
@@ -690,7 +753,7 @@ class ModelPackManager(
         val tokensFile = File(packDir, "tokens.txt")
         val configFile = File(packDir, "config.json")
 
-        val sampleRate = parseSampleRateFromConfig(configFile)
+        val parsed = parseConfigMetadata(packDir, configFile)
         val manifest = InstalledPackManifest(
             packId = def.id,
             titleTa = def.titleTa,
@@ -699,21 +762,112 @@ class ModelPackManager(
             configSha256 = computeSha256(configFile),
             archiveSha256 = archiveSha,
             totalBytes = modelFile.length() + tokensFile.length() + configFile.length(),
-            sampleRate = sampleRate,
-            installedAt = System.currentTimeMillis()
+            sampleRate = parsed.sampleRate,
+            installedAt = System.currentTimeMillis(),
+            lexicon = parsed.lexicon,
+            dataDir = parsed.dataDir,
+            noiseScale = parsed.noiseScale,
+            noiseScaleW = parsed.noiseScaleW,
+            lengthScale = parsed.lengthScale,
+            modelType = parsed.modelType,
+            language = parsed.language,
+            numSpeakers = parsed.numSpeakers,
+            baseF0Hz = parsed.baseF0Hz,
+            supportsSpeakerEmbedding = parsed.supportsSpeakerEmbedding
         )
         File(packDir, "pack_manifest.json").writeText(json.encodeToString(manifest))
         return manifest
     }
 
-    private fun parseSampleRateFromConfig(configFile: File): Int {
-        return try {
-            val text = configFile.readText()
-            val match = Regex(""""(?:sampling_rate|sample_rate)"\s*:\s*(\d+)""").find(text)
-            match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 16000
-        } catch (_: Exception) {
-            16000
+    private fun parseConfigMetadata(packDir: File, configFile: File): ParsedPackConfig {
+        val root = JSONObject(configFile.readText())
+        val audioObj = root.optJSONObject("audio")
+        val inferenceObj = root.optJSONObject("inference")
+        val espeakObj = root.optJSONObject("espeak")
+        val langObj = root.optJSONObject("language")
+        val speakerIdMap = root.optJSONObject("speaker_id_map")
+
+        val sampleRate = listOfNotNull(
+            audioObj?.optInt("sample_rate", 0)?.takeIf { it > 0 },
+            root.optInt("sampling_rate", 0).takeIf { it > 0 },
+            root.optInt("sample_rate", 0).takeIf { it > 0 }
+        ).firstOrNull() ?: 16000
+
+        val declaredLexicon = root.optString("lexicon", "").trim()
+        val lexicon = when {
+            declaredLexicon.isNotEmpty() -> declaredLexicon
+            File(packDir, "lexicon.txt").exists() -> "lexicon.txt"
+            else -> ""
         }
+
+        val declaredDataDir = listOf(
+            root.optString("data_dir", ""),
+            root.optString("dataDir", ""),
+            espeakObj?.optString("data_dir", "").orEmpty()
+        ).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        val dataDir = when {
+            declaredDataDir.isNotEmpty() -> declaredDataDir
+            File(packDir, "espeak-ng-data").isDirectory -> "espeak-ng-data"
+            else -> ""
+        }
+
+        val noiseScale = listOfNotNull(
+            inferenceObj?.optDouble("noise_scale")?.takeIf { !it.isNaN() }?.toFloat(),
+            root.optDouble("noise_scale").takeIf { !it.isNaN() }?.toFloat(),
+            root.optDouble("noiseScale").takeIf { !it.isNaN() }?.toFloat()
+        ).firstOrNull() ?: 0.667f
+
+        val noiseScaleW = listOfNotNull(
+            inferenceObj?.optDouble("noise_w")?.takeIf { !it.isNaN() }?.toFloat(),
+            root.optDouble("noise_scale_w").takeIf { !it.isNaN() }?.toFloat(),
+            root.optDouble("noiseScaleW").takeIf { !it.isNaN() }?.toFloat()
+        ).firstOrNull() ?: 0.8f
+
+        val lengthScale = listOfNotNull(
+            inferenceObj?.optDouble("length_scale")?.takeIf { !it.isNaN() }?.toFloat(),
+            root.optDouble("length_scale").takeIf { !it.isNaN() }?.toFloat(),
+            root.optDouble("lengthScale").takeIf { !it.isNaN() }?.toFloat()
+        ).firstOrNull() ?: 1.0f
+
+        val modelType = root.optString("model_type", root.optString("modelType", "vits"))
+            .trim()
+            .lowercase()
+            .ifEmpty { "vits" }
+
+        val language = listOf(
+            langObj?.optString("code", "").orEmpty(),
+            root.optString("language", ""),
+            espeakObj?.optString("voice", "").orEmpty()
+        ).firstOrNull { it.isNotBlank() }?.trim()?.ifEmpty { "ta" } ?: "ta"
+
+        val numSpeakers = listOfNotNull(
+            root.optInt("num_speakers", 0).takeIf { it > 0 },
+            root.optInt("n_speakers", 0).takeIf { it > 0 },
+            speakerIdMap?.length()?.takeIf { it > 0 }
+        ).firstOrNull() ?: 1
+
+        val baseF0Hz = listOfNotNull(
+            root.optDouble("base_f0_hz").takeIf { !it.isNaN() && it > 40.0 }?.toFloat(),
+            root.optDouble("pitch_median_hz").takeIf { !it.isNaN() && it > 40.0 }?.toFloat()
+        ).firstOrNull() ?: 165f
+
+        val supportsSpeakerEmbedding = root.optBoolean("supports_speaker_embedding", false) ||
+            modelType in setOf("zipvoice", "pocket", "openvoice", "xtts") ||
+            File(packDir, "speaker_embeddings.json").exists()
+
+        return ParsedPackConfig(
+            sampleRate = sampleRate,
+            lexicon = lexicon,
+            dataDir = dataDir,
+            noiseScale = noiseScale,
+            noiseScaleW = noiseScaleW,
+            lengthScale = lengthScale,
+            modelType = modelType,
+            language = language,
+            numSpeakers = numSpeakers,
+            baseF0Hz = baseF0Hz,
+            supportsSpeakerEmbedding = supportsSpeakerEmbedding
+        )
     }
 
     private fun inspectDiskState(def: ModelPackDefinition): PackTransferState {
@@ -727,8 +881,12 @@ class ModelPackManager(
             return try {
                 val manifest = json.decodeFromString<InstalledPackManifest>(manifestFile.readText())
                 PackTransferState.Installed(manifest)
-            } catch (_: Exception) {
-                PackTransferState.NotInstalled
+            } catch (e: Exception) {
+                StudioLog.w(TAG, "Corrupt pack_manifest.json for ${def.id}", e)
+                PackTransferState.Error(
+                    messageTa = "மேனிஃபெஸ்ட் கோப்பு சிதைந்துள்ளது (${e.message ?: "JSON பிழை"}). மீண்டும் பதிவிறக்கவும்.",
+                    canResume = false
+                )
             }
         }
         val partial = computePartialBytes(def.id)
@@ -766,7 +924,8 @@ class ModelPackManager(
         if (!customDefsFile.exists()) return emptyList()
         return try {
             json.decodeFromString<List<ModelPackDefinition>>(customDefsFile.readText())
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            StudioLog.w(TAG, "Failed to parse custom_packs.json", e)
             emptyList()
         }
     }
@@ -818,6 +977,7 @@ class ModelPackManager(
     )
 
     companion object {
+        private const val TAG = "ModelPackManager"
         private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
         private val HF_RESOLVE_REGEX = Regex("""^https://huggingface\.co/([^/]+)/([^/]+)/resolve/([^/]+)/(.+)$""")
     }

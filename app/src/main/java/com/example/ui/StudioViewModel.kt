@@ -23,6 +23,7 @@ import com.example.tts.MemoryGuard
 import com.example.tts.MemorySnapshot
 import com.example.tts.ModelPackUiItem
 import com.example.tts.PackTransferState
+import com.example.tts.StudioLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,6 +84,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val voiceProfiles: StateFlow<List<VoiceProfile>> = voiceRepo.allProfiles
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val selectedProfileId: StateFlow<Long?> = combine(
+        prefs.selectedProfileId,
+        voiceProfiles
+    ) { savedId, profiles ->
+        when {
+            savedId != null && profiles.any { it.id == savedId } -> savedId
+            else -> profiles.firstOrNull { !it.needsReimport }?.id ?: profiles.firstOrNull()?.id
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     val recordingState: StateFlow<RecordingState> = sampleRecorder.state
 
     private val _memorySnapshot = MutableStateFlow(MemoryGuard.snapshot(app))
@@ -98,6 +109,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val audioImportState: StateFlow<AudioImportUiState> = _audioImportState.asStateFlow()
 
     private var previewJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            app.ttsEngine.memoryPressureEvents.collect { msg ->
+                _uiMessage.value = msg
+            }
+        }
+    }
 
     fun clearMessage() {
         _uiMessage.value = null
@@ -170,6 +189,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun selectVoiceProfile(profileId: Long?) {
+        viewModelScope.launch {
+            prefs.setSelectedProfileId(profileId)
+        }
+    }
+
     fun updateSpeed(newSpeed: Float) {
         viewModelScope.launch {
             prefs.setLastSpeed(newSpeed)
@@ -188,8 +213,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _uiMessage.value = "நிறுவப்பட்ட குரல் தொகுப்பு எதுவும் இல்லை."
             return
         }
+        val selectedId = selectedProfileId.value
+        val selectedProfile = voiceProfiles.value.find { it.id == selectedId }
+        if (selectedProfile?.needsReimport == true) {
+            _uiMessage.value = "இந்தக் குரலை மீண்டும் பதிவேற்றுங்கள் ('${selectedProfile.name}')."
+            return
+        }
         PlaybackStateHolder.resetError()
-        TtsPlaybackService.startSynthesis(app, clean, packId, speed.value)
+        TtsPlaybackService.startSynthesis(app, clean, packId, speed.value, selectedId)
         refreshMemorySnapshot()
     }
 
@@ -272,9 +303,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 pcm24k = ready.processedPcm,
                 lang = "ta"
             )
-            res.onSuccess {
+            res.onSuccess { saved ->
                 sampleRecorder.reset()
-                _uiMessage.value = "குரல் சுயவிவரம் சேமிக்கப்பட்டது."
+                prefs.setSelectedProfileId(saved.id)
+                _uiMessage.value = "'${saved.name}' குரல் சுயவிவரம் சேமிக்கப்பட்டது."
                 onSaved()
             }.onFailure {
                 _uiMessage.value = it.message ?: "குரல் சுயவிவரத்தைச் சேமிக்க முடியவில்லை."
@@ -298,6 +330,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 stopProfilePreview()
             }
             voiceRepo.deleteProfile(profile)
+            if (selectedProfileId.value == profile.id) {
+                prefs.setSelectedProfileId(null)
+            }
             _uiMessage.value = "குரல் சுயவிவரம் நீக்கப்பட்டது."
         }
     }
@@ -315,9 +350,30 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun importProfileZip(sourceUri: Uri) {
         viewModelScope.launch {
             voiceRepo.importProfileZip(sourceUri).onSuccess {
+                prefs.setSelectedProfileId(it.id)
                 _uiMessage.value = "'${it.name}' சுயவிவரம் இறக்குமதி செய்யப்பட்டது."
             }.onFailure {
                 _uiMessage.value = it.message ?: "ZIP இறக்குமதி தோல்வி."
+            }
+        }
+    }
+
+    fun reimportAudioForProfile(profileId: Long, sourceUri: Uri) {
+        viewModelScope.launch {
+            _audioImportState.value = AudioImportUiState.Decoding
+            val decoded = AudioFileDecoder.decodeAudioUriTo24kMono(app, sourceUri)
+            decoded.onSuccess { sample ->
+                voiceRepo.reimportAudioForProfile(profileId, sample.processedPcm).onSuccess { updated ->
+                    _audioImportState.value = AudioImportUiState.Idle
+                    prefs.setSelectedProfileId(updated.id)
+                    _uiMessage.value = "'${updated.name}' மீண்டும் பதிவேற்றப்பட்டு சுருதி கணக்கிடப்பட்டது (${updated.f0Median.toInt()} Hz)."
+                }.onFailure { err ->
+                    _audioImportState.value = AudioImportUiState.Idle
+                    _uiMessage.value = err.message ?: "சுயவிவரத்தைப் புதுப்பிக்க முடியவில்லை."
+                }
+            }.onFailure { err ->
+                _audioImportState.value = AudioImportUiState.Idle
+                _uiMessage.value = err.message ?: "ஆடியோ கோப்பைப் படிக்க முடியவில்லை."
             }
         }
     }
@@ -352,7 +408,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
             res.onSuccess { saved ->
                 _audioImportState.value = AudioImportUiState.Idle
-                _uiMessage.value = "'${saved.name}' குரல் சுயவிவரம் சேமிக்கப்பட்டது."
+                prefs.setSelectedProfileId(saved.id)
+                _uiMessage.value = "'${saved.name}' குரல் சுயவிவரம் சேமிக்கப்பட்டது (${saved.f0Median.toInt()} Hz)."
             }.onFailure { err ->
                 _uiMessage.value = err.message ?: "குரல் சுயவிவரத்தைச் சேமிக்க முடியவில்லை."
             }
@@ -438,7 +495,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 try {
                     track?.stop()
                     track?.release()
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    StudioLog.w("StudioViewModel", "Preview AudioTrack release warning", e)
                 }
                 _previewingProfileId.value = null
             }

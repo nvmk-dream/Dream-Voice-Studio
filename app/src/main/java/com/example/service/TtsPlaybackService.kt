@@ -19,9 +19,10 @@ import android.os.PowerManager
 import com.example.DreamVoiceApplication
 import com.example.MainActivity
 import com.example.R
+import com.example.audio.ShortArrayBuilder
 import com.example.audio.WavAudioUtil
 import com.example.tts.MemoryGuard
-import com.example.tts.SherpaTtsEngine
+import com.example.tts.StudioLog
 import com.example.tts.TamilTextSplitter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +41,7 @@ import kotlin.coroutines.coroutineContext
 class TtsPlaybackService : Service() {
 
     companion object {
+        private const val TAG = "TtsPlaybackService"
         const val ACTION_SYNTHESIZE_AND_PLAY = "com.example.action.SYNTHESIZE_AND_PLAY"
         const val ACTION_PLAY = "com.example.action.PLAY"
         const val ACTION_PAUSE = "com.example.action.PAUSE"
@@ -48,16 +50,26 @@ class TtsPlaybackService : Service() {
         const val EXTRA_TEXT = "extra_text"
         const val EXTRA_PACK_ID = "extra_pack_id"
         const val EXTRA_SPEED = "extra_speed"
+        const val EXTRA_PROFILE_ID = "extra_profile_id"
 
         private const val CHANNEL_ID = "tamil_tts_playback"
         private const val NOTIFICATION_ID = 4102
 
-        fun startSynthesis(context: Context, text: String, packId: String, speed: Float) {
+        fun startSynthesis(
+            context: Context,
+            text: String,
+            packId: String,
+            speed: Float,
+            voiceProfileId: Long? = null
+        ) {
             val intent = Intent(context, TtsPlaybackService::class.java).apply {
                 action = ACTION_SYNTHESIZE_AND_PLAY
                 putExtra(EXTRA_TEXT, text)
                 putExtra(EXTRA_PACK_ID, packId)
                 putExtra(EXTRA_SPEED, speed)
+                if (voiceProfileId != null && voiceProfileId > 0L) {
+                    putExtra(EXTRA_PROFILE_ID, voiceProfileId)
+                }
             }
             context.startForegroundService(intent)
         }
@@ -87,6 +99,9 @@ class TtsPlaybackService : Service() {
     @Volatile
     private var lastPcmSamples: ShortArray = ShortArray(0)
 
+    @Volatile
+    private var lastSampleRate: Int = 16000
+
     override fun onCreate() {
         super.onCreate()
         app = application as DreamVoiceApplication
@@ -103,8 +118,12 @@ class TtsPlaybackService : Service() {
                 val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
                 val packId = intent.getStringExtra(EXTRA_PACK_ID).orEmpty()
                 val speed = intent.getFloatExtra(EXTRA_SPEED, 1.0f).coerceIn(0.5f, 2.0f)
-                startForeground(NOTIFICATION_ID, buildNotification(isPlaying = true, subtitle = getString(R.string.notif_synthesizing)))
-                runSynthesisAndPlay(text, packId, speed)
+                val profileId = intent.getLongExtra(EXTRA_PROFILE_ID, -1L).takeIf { it > 0L }
+                startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification(isPlaying = true, subtitle = getString(R.string.notif_synthesizing))
+                )
+                runSynthesisAndPlay(text, packId, speed, profileId)
             }
             ACTION_PLAY -> resumeOrReplay()
             ACTION_PAUSE -> pausePlayback()
@@ -113,7 +132,12 @@ class TtsPlaybackService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun runSynthesisAndPlay(text: String, packId: String, speed: Float) {
+    private fun runSynthesisAndPlay(
+        text: String,
+        packId: String,
+        speed: Float,
+        profileId: Long?
+    ) {
         activeJob?.cancel()
         app.ttsEngine.resetCancel()
         isPaused = false
@@ -141,9 +165,26 @@ class TtsPlaybackService : Service() {
 
         activeJob = serviceScope.launch {
             acquireWakeLock()
-            val accumulatedPcm = mutableListOf<Short>()
             var track: AudioTrack? = null
             try {
+                // Verify pack integrity ONCE per utterance before starting chunks (Defect #7)
+                val manifest = app.modelPackManager.verifyPackIntegrity(packId).getOrElse { err ->
+                    throw IllegalStateException(err.message ?: "மாதிரி தொகுப்பு சரிபார்ப்பு தோல்வி", err)
+                }
+                val packSampleRate = manifest.sampleRate.takeIf { it in 8000..96000 } ?: 16000
+                lastSampleRate = packSampleRate
+
+                val voiceProfile = if (profileId != null) {
+                    app.voiceProfileRepository.getById(profileId)
+                } else {
+                    null
+                }
+                if (voiceProfile?.needsReimport == true) {
+                    throw IllegalStateException("இந்தக் குரலை மீண்டும் பதிவேற்றுங்கள் ('${voiceProfile.name}').")
+                }
+
+                val accumulatedPcm = ShortArrayBuilder(initialCapacity = maxOf(packSampleRate * 2, text.length * (packSampleRate / 8)))
+
                 PlaybackStateHolder.update {
                     PlaybackUiState(
                         phase = PlaybackPhase.SYNTHESIZING_AND_PLAYING,
@@ -152,6 +193,10 @@ class TtsPlaybackService : Service() {
                         currentSentenceText = sentences.first(),
                         activePackId = packId,
                         speed = speed,
+                        sampleRate = packSampleRate,
+                        voiceProfileId = voiceProfile?.id,
+                        voiceProfileName = voiceProfile?.name,
+                        voiceProfileF0Hz = voiceProfile?.f0Median ?: 0f,
                         synthesizedWavFile = null,
                         errorMessageTa = null
                     )
@@ -159,7 +204,7 @@ class TtsPlaybackService : Service() {
                 updateMediaSessionState(PlaybackState.STATE_BUFFERING, sentences.first())
                 updateNotification(isPlaying = true, subtitle = getString(R.string.notif_synthesizing))
 
-                track = createAudioTrack24k()
+                track = createAudioTrack(packSampleRate)
                 audioTrack = track
                 track.play()
 
@@ -185,13 +230,14 @@ class TtsPlaybackService : Service() {
                         packId = packId,
                         text = sentence,
                         speed = speed,
-                        onPcmChunk = { pcm24k ->
+                        voiceProfile = voiceProfile,
+                        onPcmChunk = { pcm ->
                             while (isPaused && isActive) {
                                 delay(80)
                             }
-                            if (isActive && pcm24k.isNotEmpty()) {
-                                for (s in pcm24k) accumulatedPcm.add(s)
-                                writePcmToTrack(track, pcm24k)
+                            if (isActive && pcm.isNotEmpty()) {
+                                accumulatedPcm.append(pcm)
+                                writePcmToTrack(track, pcm, packSampleRate)
                             }
                         }
                     )
@@ -213,13 +259,14 @@ class TtsPlaybackService : Service() {
 
                 val fullPcm = accumulatedPcm.toShortArray()
                 lastPcmSamples = fullPcm
-                val outFile = saveTempGeneratedWav(fullPcm)
-                val durationMs = (fullPcm.size * 1000L) / SherpaTtsEngine.OUTPUT_SAMPLE_RATE
+                val outFile = saveTempGeneratedWav(fullPcm, packSampleRate)
+                val durationMs = (fullPcm.size * 1000L) / packSampleRate
 
                 PlaybackStateHolder.update {
                     it.copy(
                         phase = PlaybackPhase.COMPLETED,
                         currentSentenceIndex = sentences.size,
+                        sampleRate = packSampleRate,
                         synthesizedWavFile = outFile,
                         durationMs = durationMs,
                         errorMessageTa = null
@@ -247,6 +294,8 @@ class TtsPlaybackService : Service() {
                 updateMediaSessionState(PlaybackState.STATE_ERROR, t.message ?: "Error")
                 stopForeground(STOP_FOREGROUND_REMOVE)
             } finally {
+                // Defect #5: Release OfflineTts once at utterance completion or cancellation
+                app.ttsEngine.releaseEngine()
                 releaseTrack(track)
                 audioTrack = null
                 releaseWakeLock()
@@ -257,10 +306,15 @@ class TtsPlaybackService : Service() {
     private fun resumeOrReplay() {
         val track = audioTrack
         if (isPaused && track != null) {
-            isPaused = false
             try {
                 track.play()
-            } catch (_: Exception) {
+                isPaused = false
+            } catch (e: Exception) {
+                StudioLog.e(TAG, "Failed to resume AudioTrack", e)
+                PlaybackStateHolder.update {
+                    it.copy(phase = PlaybackPhase.ERROR, errorMessageTa = "ஒலி இயக்கத்தைத் தொடர முடியவில்லை: ${e.message}")
+                }
+                return
             }
             PlaybackStateHolder.update {
                 val nextPhase = if (it.synthesizedWavFile != null && it.currentSentenceIndex >= it.totalSentences) {
@@ -276,6 +330,7 @@ class TtsPlaybackService : Service() {
         }
 
         val cached = lastPcmSamples
+        val replayRate = lastSampleRate
         if (cached.isNotEmpty() && activeJob?.isActive != true) {
             startForeground(NOTIFICATION_ID, buildNotification(isPlaying = true, subtitle = getString(R.string.notif_playing)))
             activeJob = serviceScope.launch {
@@ -287,11 +342,11 @@ class TtsPlaybackService : Service() {
                         it.copy(phase = PlaybackPhase.PLAYING_CACHED, errorMessageTa = null)
                     }
                     updateMediaSessionState(PlaybackState.STATE_PLAYING, getString(R.string.notif_playing))
-                    replayTrack = createAudioTrack24k()
+                    replayTrack = createAudioTrack(replayRate)
                     audioTrack = replayTrack
                     replayTrack.play()
 
-                    val chunkSize = 2400 // 100ms at 24 kHz
+                    val chunkSize = maxOf(1024, replayRate / 10) // 100ms chunks
                     var offset = 0
                     while (offset < cached.size && isActive) {
                         while (isPaused && isActive) {
@@ -300,7 +355,7 @@ class TtsPlaybackService : Service() {
                         if (!isActive) break
                         val len = minOf(chunkSize, cached.size - offset)
                         val slice = cached.copyOfRange(offset, offset + len)
-                        writePcmToTrack(replayTrack, slice)
+                        writePcmToTrack(replayTrack, slice, replayRate)
                         offset += len
                     }
 
@@ -311,6 +366,14 @@ class TtsPlaybackService : Service() {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                 } catch (_: CancellationException) {
                     PlaybackStateHolder.update { it.copy(phase = PlaybackPhase.COMPLETED) }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } catch (t: Throwable) {
+                    PlaybackStateHolder.update {
+                        it.copy(
+                            phase = PlaybackPhase.ERROR,
+                            errorMessageTa = "ஒலி இயக்கப் பிழை: ${t.message ?: "தெரியாத பிழை"}"
+                        )
+                    }
                     stopForeground(STOP_FOREGROUND_REMOVE)
                 } finally {
                     releaseTrack(replayTrack)
@@ -324,10 +387,15 @@ class TtsPlaybackService : Service() {
     private fun pausePlayback() {
         val currentPhase = PlaybackStateHolder.state.value.phase
         if (currentPhase == PlaybackPhase.SYNTHESIZING_AND_PLAYING || currentPhase == PlaybackPhase.PLAYING_CACHED) {
-            isPaused = true
             try {
                 audioTrack?.pause()
-            } catch (_: Exception) {
+                isPaused = true
+            } catch (e: Exception) {
+                StudioLog.w(TAG, "AudioTrack pause failed", e)
+                PlaybackStateHolder.update {
+                    it.copy(phase = PlaybackPhase.ERROR, errorMessageTa = "இடைநிறுத்த முடியவில்லை: ${e.message}")
+                }
+                return
             }
             PlaybackStateHolder.update { it.copy(phase = PlaybackPhase.PAUSED) }
             updateMediaSessionState(PlaybackState.STATE_PAUSED, getString(R.string.notif_paused))
@@ -340,6 +408,9 @@ class TtsPlaybackService : Service() {
         app.ttsEngine.requestCancel()
         activeJob?.cancel()
         activeJob = null
+        serviceScope.launch {
+            app.ttsEngine.releaseEngine()
+        }
         releaseTrack(audioTrack)
         audioTrack = null
         releaseWakeLock()
@@ -359,12 +430,12 @@ class TtsPlaybackService : Service() {
         stopSelf()
     }
 
-    private fun createAudioTrack24k(): AudioTrack {
+    private fun createAudioTrack(sampleRate: Int): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(
-            SherpaTtsEngine.OUTPUT_SAMPLE_RATE,
+            sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(9600)
+        ).coerceAtLeast(4800)
 
         return AudioTrack.Builder()
             .setAudioAttributes(
@@ -376,7 +447,7 @@ class TtsPlaybackService : Service() {
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(SherpaTtsEngine.OUTPUT_SAMPLE_RATE)
+                    .setSampleRate(sampleRate)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
@@ -385,11 +456,11 @@ class TtsPlaybackService : Service() {
             .build()
     }
 
-    private suspend fun writePcmToTrack(track: AudioTrack, pcm: ShortArray) {
+    private suspend fun writePcmToTrack(track: AudioTrack, pcm: ShortArray, sampleRate: Int) {
         val byteBuf = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         for (s in pcm) byteBuf.putShort(s)
         val bytes = byteBuf.array()
-        val sliceSize = 4800 // ~100ms at 24 kHz mono 16-bit
+        val sliceSize = maxOf(1024, (sampleRate / 10) * 2) // ~100ms mono 16-bit
         var written = 0
         while (written < bytes.size && coroutineContext.isActive) {
             while (isPaused && coroutineContext.isActive) {
@@ -415,19 +486,21 @@ class TtsPlaybackService : Service() {
             }
             track.flush()
             track.stop()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            StudioLog.w(TAG, "AudioTrack stop warning", e)
         } finally {
             try {
                 track.release()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                StudioLog.w(TAG, "AudioTrack release warning", e)
             }
         }
     }
 
-    private fun saveTempGeneratedWav(pcm: ShortArray): File {
+    private fun saveTempGeneratedWav(pcm: ShortArray, sampleRate: Int): File {
         val dir = File(cacheDir, "shared").apply { mkdirs() }
         val file = File(dir, "tamil_tts_output.wav")
-        WavAudioUtil.writePcm16Wav(file, pcm, SherpaTtsEngine.OUTPUT_SAMPLE_RATE)
+        WavAudioUtil.writePcm16Wav(file, pcm, sampleRate)
         return file
     }
 
@@ -445,7 +518,8 @@ class TtsPlaybackService : Service() {
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            StudioLog.w(TAG, "WakeLock release warning", e)
         }
     }
 

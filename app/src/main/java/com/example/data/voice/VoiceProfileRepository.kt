@@ -2,6 +2,7 @@ package com.example.data.voice
 
 import android.content.Context
 import android.net.Uri
+import com.example.audio.SpeakerEmbedder
 import com.example.audio.WavAudioUtil
 import com.example.data.db.VoiceProfile
 import com.example.data.db.VoiceProfileDao
@@ -25,7 +26,10 @@ private data class ExportedVoiceMetadata(
     val name: String,
     val transcript: String,
     val lang: String,
-    val createdAt: Long
+    val createdAt: Long,
+    val sid: Int = -1,
+    val embedding: List<Float> = emptyList(),
+    val f0Median: Float = 0f
 )
 
 class VoiceProfileRepository(
@@ -40,11 +44,16 @@ class VoiceProfileRepository(
 
     val allProfiles: Flow<List<VoiceProfile>> = dao.getAllProfiles()
 
+    suspend fun getById(id: Long): VoiceProfile? = withContext(Dispatchers.IO) {
+        dao.getById(id)
+    }
+
     suspend fun saveRecordedProfile(
         name: String,
         transcript: String,
         pcm24k: ShortArray,
-        lang: String = "ta"
+        lang: String = "ta",
+        sid: Int = -1
     ): Result<VoiceProfile> = withContext(Dispatchers.IO) {
         val cleanName = name.trim()
         val cleanTranscript = transcript.trim()
@@ -58,6 +67,7 @@ class VoiceProfileRepository(
             return@withContext Result.failure(IllegalArgumentException("சேமிக்க ஆடியோ தரவு இல்லை."))
         }
 
+        val speakerInfo = SpeakerEmbedder.extract(pcm24k, WavAudioUtil.SAMPLE_RATE)
         val wavFile = File(voicesDir, "voice_${UUID.randomUUID()}.wav")
         WavAudioUtil.writePcm16Wav(wavFile, pcm24k, WavAudioUtil.SAMPLE_RATE)
 
@@ -66,10 +76,52 @@ class VoiceProfileRepository(
             wavPath = wavFile.absolutePath,
             transcript = cleanTranscript,
             lang = lang,
-            createdAt = System.currentTimeMillis()
+            createdAt = System.currentTimeMillis(),
+            sid = sid,
+            embedding = speakerInfo.embedding,
+            f0Median = speakerInfo.f0MedianHz,
+            needsReimport = speakerInfo.embedding.isEmpty() || speakerInfo.f0MedianHz <= 0f
         )
         val id = dao.insert(profile)
         Result.success(profile.copy(id = id))
+    }
+
+    suspend fun reimportAudioForProfile(
+        profileId: Long,
+        pcm24k: ShortArray
+    ): Result<VoiceProfile> = withContext(Dispatchers.IO) {
+        val existing = dao.getById(profileId)
+            ?: return@withContext Result.failure(IllegalArgumentException("குரல் சுயவிவரம் காணவில்லை."))
+        if (pcm24k.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("சேமிக்க ஆடியோ தரவு இல்லை."))
+        }
+
+        val speakerInfo = SpeakerEmbedder.extract(pcm24k, WavAudioUtil.SAMPLE_RATE)
+        val newWavFile = File(voicesDir, "voice_${UUID.randomUUID()}.wav")
+        WavAudioUtil.writePcm16Wav(newWavFile, pcm24k, WavAudioUtil.SAMPLE_RATE)
+
+        val oldFile = File(existing.wavPath)
+        if (oldFile.exists() && oldFile.absolutePath != newWavFile.absolutePath) {
+            oldFile.delete()
+        }
+
+        val needsReimport = speakerInfo.embedding.isEmpty() || speakerInfo.f0MedianHz <= 0f
+        dao.updateAudioAndSpeakerInfo(
+            id = existing.id,
+            wavPath = newWavFile.absolutePath,
+            sid = existing.sid,
+            embedding = speakerInfo.embedding,
+            f0Median = speakerInfo.f0MedianHz,
+            needsReimport = needsReimport
+        )
+        Result.success(
+            existing.copy(
+                wavPath = newWavFile.absolutePath,
+                embedding = speakerInfo.embedding,
+                f0Median = speakerInfo.f0MedianHz,
+                needsReimport = needsReimport
+            )
+        )
     }
 
     suspend fun renameProfile(id: Long, newName: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -99,7 +151,10 @@ class VoiceProfileRepository(
                 name = profile.name,
                 transcript = profile.transcript,
                 lang = profile.lang,
-                createdAt = profile.createdAt
+                createdAt = profile.createdAt,
+                sid = profile.sid,
+                embedding = profile.embedding.toList(),
+                f0Median = profile.f0Median
             )
             val metaBytes = json.encodeToString(meta).toByteArray(Charsets.UTF_8)
 
@@ -182,12 +237,25 @@ class VoiceProfileRepository(
                 tempWav.delete()
             }
 
+            // Compute speaker embedding & F0 from sample.wav if missing in metadata
+            val (embedding, f0Median) = if (loadedMeta.embedding.isNotEmpty() && loadedMeta.f0Median > 0f) {
+                loadedMeta.embedding.toFloatArray() to loadedMeta.f0Median
+            } else {
+                val (sr, pcm) = WavAudioUtil.readWavAsPcm16(finalWav)
+                val extracted = SpeakerEmbedder.extract(pcm, sr)
+                extracted.embedding to extracted.f0MedianHz
+            }
+
             val profile = VoiceProfile(
                 name = loadedMeta.name.ifBlank { "இறக்குமதி குரல்" },
                 wavPath = finalWav.absolutePath,
                 transcript = loadedMeta.transcript,
                 lang = loadedMeta.lang.ifBlank { "ta" },
-                createdAt = loadedMeta.createdAt
+                createdAt = loadedMeta.createdAt,
+                sid = loadedMeta.sid,
+                embedding = embedding,
+                f0Median = f0Median,
+                needsReimport = embedding.isEmpty() || f0Median <= 0f
             )
             val id = dao.insert(profile)
             Result.success(profile.copy(id = id))

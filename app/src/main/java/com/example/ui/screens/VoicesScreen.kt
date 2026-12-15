@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -52,32 +55,40 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.audio.SpeakerEmbedder
+import com.example.audio.WavAudioUtil
 import com.example.data.db.VoiceProfile
 import com.example.ui.AudioImportUiState
 import com.example.ui.theme.StudioNumericFontFamily
+import com.example.ui.theme.SuccessGreen
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun VoicesScreen(
     profiles: List<VoiceProfile>,
+    selectedProfileId: Long?,
     previewingProfileId: Long?,
     audioImportState: AudioImportUiState,
     onRecordNewClick: () -> Unit,
+    onSelectProfile: (Long) -> Unit,
     onTogglePreview: (VoiceProfile) -> Unit,
     onRenameProfile: (Long, String) -> Unit,
     onDeleteProfile: (VoiceProfile) -> Unit,
     onExportZip: (VoiceProfile, Uri) -> Unit,
     onImportZip: (Uri) -> Unit,
     onImportAudioFile: (Uri) -> Unit,
+    onReimportProfileAudio: (Long, Uri) -> Unit,
     onConfirmSaveImportedAudio: (String, String) -> Unit,
     onDismissAudioImport: () -> Unit
 ) {
     var profilePendingRename by remember { mutableStateOf<VoiceProfile?>(null) }
     var profilePendingDelete by remember { mutableStateOf<VoiceProfile?>(null) }
     var profilePendingExport by remember { mutableStateOf<VoiceProfile?>(null) }
+    var profilePendingReimportId by remember { mutableStateOf<Long?>(null) }
 
     val importZipLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -91,6 +102,16 @@ fun VoicesScreen(
         if (uri != null) onImportAudioFile(uri)
     }
 
+    val reimportAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val targetId = profilePendingReimportId
+        profilePendingReimportId = null
+        if (uri != null && targetId != null) {
+            onReimportProfileAudio(targetId, uri)
+        }
+    }
+
     val exportZipLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
@@ -102,7 +123,9 @@ fun VoicesScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("voices_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -204,6 +227,7 @@ fun VoicesScreen(
         } else {
             items(profiles, key = { it.id }) { profile ->
                 val isPlaying = previewingProfileId == profile.id
+                val isSelected = selectedProfileId == profile.id
                 val wavExists = remember(profile.wavPath) { File(profile.wavPath).exists() }
                 val dateText = remember(profile.createdAt) {
                     SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(profile.createdAt))
@@ -212,7 +236,14 @@ fun VoicesScreen(
                 Card(
                     shape = MaterialTheme.shapes.large,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    border = BorderStroke(
+                        width = if (isSelected) 2.dp else 1.dp,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectProfile(profile.id) }
+                        .testTag("voice_profile_card_${profile.id}")
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -224,16 +255,54 @@ fun VoicesScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = profile.name,
-                                    style = MaterialTheme.typography.titleMedium
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = profile.name,
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    if (isSelected) {
+                                        Surface(
+                                            color = SuccessGreen.copy(alpha = 0.16f),
+                                            shape = MaterialTheme.shapes.extraSmall
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = SuccessGreen,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.voices_selected),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SuccessGreen
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = "${profile.lang.uppercase()} · $dateText",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontFamily = StudioNumericFontFamily,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (profile.f0Median > 0f) {
+                                    Text(
+                                        text = stringResource(R.string.voices_pitch_hz, profile.f0Median.roundToInt()),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = StudioNumericFontFamily,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.testTag("voice_pitch_${profile.id}")
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = { onTogglePreview(profile) },
@@ -245,6 +314,52 @@ fun VoicesScreen(
                                     contentDescription = if (isPlaying) "நிறுத்து" else "கேள்",
                                     tint = MaterialTheme.colorScheme.primary
                                 )
+                            }
+                        }
+
+                        if (profile.needsReimport) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = MaterialTheme.shapes.small,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                modifier = Modifier.testTag("reimport_banner_${profile.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.WarningAmber,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.voices_reimport_banner),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            profilePendingReimportId = profile.id
+                                            reimportAudioLauncher.launch(
+                                                arrayOf("audio/*", "application/ogg", "application/octet-stream")
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("reimport_voice_btn_${profile.id}")
+                                    ) {
+                                        Text("பதிவேற்று")
+                                    }
+                                }
                             }
                         }
 
@@ -265,6 +380,18 @@ fun VoicesScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            OutlinedButton(
+                                onClick = { onSelectProfile(profile.id) },
+                                enabled = !isSelected,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("select_voice_${profile.id}")
+                            ) {
+                                Text(
+                                    if (isSelected) stringResource(R.string.voices_selected)
+                                    else stringResource(R.string.voices_select)
+                                )
+                            }
                             OutlinedButton(
                                 onClick = { profilePendingRename = profile },
                                 modifier = Modifier
@@ -388,8 +515,12 @@ fun VoicesScreen(
             val sample = audioImportState.sample
             var profileName by remember(sample) { mutableStateOf(sample.suggestedName) }
             var transcript by remember(sample) { mutableStateOf("") }
-            val durationSecText = remember(sample.durationMs) {
-                String.format(Locale.US, "%.1f வி · 24 kHz Mono WAV", sample.durationMs / 1000.0)
+            val detectedF0 = remember(sample) {
+                SpeakerEmbedder.estimateMedianF0Hz(sample.processedPcm, WavAudioUtil.SAMPLE_RATE)
+            }
+            val durationSecText = remember(sample.durationMs, detectedF0) {
+                val base = String.format(Locale.US, "%.1f வி · 24 kHz Mono WAV", sample.durationMs / 1000.0)
+                if (detectedF0 > 0f) "$base · சராசரி சுருதி: ${detectedF0.roundToInt()} Hz" else base
             }
 
             AlertDialog(

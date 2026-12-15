@@ -44,7 +44,17 @@ data class InstalledPackManifest(
     val archiveSha256: String? = null,
     val totalBytes: Long,
     val sampleRate: Int,
-    val installedAt: Long
+    val installedAt: Long,
+    val lexicon: String = "",
+    val dataDir: String = "",
+    val noiseScale: Float = 0.667f,
+    val noiseScaleW: Float = 0.8f,
+    val lengthScale: Float = 1.0f,
+    val modelType: String = "vits",
+    val language: String = "ta",
+    val numSpeakers: Int = 1,
+    val baseF0Hz: Float = 165f,
+    val supportsSpeakerEmbedding: Boolean = false
 )
 
 sealed interface PackTransferState {

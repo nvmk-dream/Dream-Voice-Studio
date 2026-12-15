@@ -33,7 +33,8 @@ object MemoryGuard {
             val pids = intArrayOf(android.os.Process.myPid())
             val procMem = am.getProcessMemoryInfo(pids)
             (procMem.firstOrNull()?.totalPss ?: 0) / 1024L
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            StudioLog.w("MemoryGuard", "Unable to query process PSS; falling back to heap+native", e)
             jvmUsedMb + nativeAllocatedMb
         }
 
