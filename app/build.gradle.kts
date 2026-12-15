@@ -17,8 +17,9 @@ android {
     applicationId = "com.aistudio.dreamvoicestudio.kvrztp"
     minSdk = 26
     targetSdk = 35
-    versionCode = 1
-    versionName = "1.0.0"
+    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.takeIf { it > 0 }
+    versionCode = ciRunNumber ?: 1
+    versionName = ciRunNumber?.let { "1.0.$it" } ?: "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
