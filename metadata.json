@@ -1,0 +1,6 @@
+{
+  "name": "குரல் ஸ்டுடியோ",
+  "description": "ஆஃப்லைன் தமிழ் உரை-பேச்சு (TTS) மற்றும் குரல் சுயவிவர ஸ்டுடியோ",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
