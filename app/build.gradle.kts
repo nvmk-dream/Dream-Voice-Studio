@@ -17,7 +17,9 @@ android {
     applicationId = "com.aistudio.dreamvoicestudio.kvrztp"
     minSdk = 26
     targetSdk = 35
-    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.takeIf { it > 0 }
+    val ciRunNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull
+        ?.toIntOrNull()
+        ?.takeIf { it > 0 }
     versionCode = ciRunNumber ?: 1
     versionName = ciRunNumber?.let { "1.0.$it" } ?: "1.0.0"
 

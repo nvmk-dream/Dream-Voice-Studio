@@ -298,13 +298,14 @@ class VoicePipelineAcceptanceTest {
         val goodPackId = "pack-valid-lexicon"
         createSyntheticPack(goodPackId, titleTa = "சரியான தொகுப்பு", includeLexicon = true, supportsEmbedding = false)
         val enteredSynthesis = java.util.concurrent.CountDownLatch(1)
+        val releaseSynthesis = java.util.concurrent.CountDownLatch(1)
         val blockingEngine = SherpaTtsEngine(context, packManager) { cfg ->
             object : TtsBackend {
                 override fun sampleRate(): Int = 22050
                 override fun numSpeakers(): Int = 2
                 override fun generateWithCallback(text: String, sid: Int, speed: Float, callback: (FloatArray) -> Int): GeneratedAudio {
                     enteredSynthesis.countDown()
-                    Thread.sleep(300)
+                    releaseSynthesis.await(5, java.util.concurrent.TimeUnit.SECONDS)
                     return GeneratedAudio(FloatArray(0), 22050)
                 }
                 override fun generateWithConfig(text: String, config: GenerationConfig, callback: (FloatArray) -> Int): GeneratedAudio =
@@ -319,12 +320,16 @@ class VoicePipelineAcceptanceTest {
         val job = launch(kotlinx.coroutines.Dispatchers.Default) {
             blockingEngine.synthesizeChunk(goodPackId, "சோதனை", 1.0f) {}
         }
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            assertTrue("Synthesis did not enter backend in time", enteredSynthesis.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                assertTrue("Synthesis did not enter backend in time", enteredSynthesis.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            blockingEngine.onTrimMemory()
+            val eventMsg = kotlinx.coroutines.withTimeout(5_000L) { receivedEvent.await() }
+            assertTrue("Expected நினைவக அழுத்தம் UI event, got: $eventMsg", eventMsg.contains("நினைவக அழுத்தம்"))
+        } finally {
+            releaseSynthesis.countDown()
         }
-        blockingEngine.onTrimMemory()
-        val eventMsg = kotlinx.coroutines.withTimeout(5_000L) { receivedEvent.await() }
-        assertTrue("Expected நினைவக அழுத்தம் UI event, got: $eventMsg", eventMsg.contains("நினைவக அழுத்தம்"))
         job.join()
     }
 
